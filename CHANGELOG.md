@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Built-in skills:** `memory-review` and the `exuno` skill's references now cover the committed `.ai/memory/` store, `memory adopt`, and the guard's memory check.
+- **`_TEMPLATE.yaml`:** no longer says a tool's `enabled: false` turns it off; `tools.enabled` decides.
+
 ## 0.50.0
 
 ### Added

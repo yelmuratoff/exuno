@@ -4,7 +4,8 @@
 # Name of the tool (displayed in logs)
 name: "Tool Name"
 
-# Enable or disable synchronization for this tool
+# Which tools sync comes from tools.enabled in exuno.yaml. In an override,
+# enabled: true also turns the tool on; false never turns a listed tool off.
 enabled: false
 
 # Set to false when a client reads only project-root files and cannot consume
