@@ -34,3 +34,8 @@ post_sync:
 gitignore:
   update: true
 format: 3
+
+# Project memory: notes agents keep between sessions go to .ai/memory/,
+# committed with the code; every tool's agents file points there.
+memory:
+  enabled: true

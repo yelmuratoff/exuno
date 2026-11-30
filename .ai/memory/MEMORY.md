@@ -1,0 +1,4 @@
+- [Exuno dev environment traps](exuno-dev-environment-traps.md) — stray lib/templates dirs get embedded; sandbox tty/gh/.claude limits; dev vs installed check drift; cancelled macOS CI
+- [Rename to exuno](project-rename-candidates.md) — shipped in 0.45.0 (PR #46); old names + agentsync-<target> assets until 1.0; known gaps
+- [Release convention](release-convention.md) — breaking changes ship as 0.Y.0 under ### Breaking; the release sequence and squash-stack merge that worked for 0.43.0
+- [Team mode: committed outputs](team-mode-committed-outputs.md) — ratified 2026-09-10 redesign on feat/team-mode; manifest shares git status with outputs; strict version pin; guard hooks default on
