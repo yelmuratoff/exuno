@@ -1,4 +1,5 @@
-//! The managed `.gitignore` block of `lib/helpers/gitignore.sh`.
+//! The managed `.gitignore` block of `lib/helpers/gitignore.sh`, and the same
+//! block in `.gitattributes`.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -24,6 +25,16 @@ fn contains(bytes: &[u8], marker: &str) -> bool {
 /// `update_gitignore`: replace the block between the markers, or append a
 /// fresh one when either marker is missing.
 pub fn update(path: &Path, paths: &[String], log: &mut Log) -> Result<(), Error> {
+    update_block(path, ".gitignore", paths, log)
+}
+
+/// The managed block of any line-based git file; `label` names it in the log.
+pub fn update_block(
+    path: &Path,
+    label: &str,
+    paths: &[String],
+    log: &mut Log,
+) -> Result<(), Error> {
     let io = |e| Error::io(path, e);
     if !path.is_file() {
         std::fs::OpenOptions::new()
@@ -64,18 +75,20 @@ pub fn update(path: &Path, paths: &[String], log: &mut Log) -> Result<(), Error>
             }
         }
         staging::write_beside(path, &out)?;
-        log.step("Updated .gitignore block");
+        log.step(&format!("Updated {label} block"));
         return Ok(());
     }
     if has_start || has_end {
-        log.warning("Detected inconsistent .gitignore markers. Appending a fresh generated block.");
+        log.warning(&format!(
+            "Detected inconsistent {label} markers. Appending a fresh generated block."
+        ));
     }
     std::fs::OpenOptions::new()
         .append(true)
         .open(path)
         .and_then(|mut file| file.write_all(format!("\n{block}\n").as_bytes()))
         .map_err(io)?;
-    log.step("Added generated block to .gitignore");
+    log.step(&format!("Added generated block to {label}"));
     Ok(())
 }
 
