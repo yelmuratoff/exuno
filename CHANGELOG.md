@@ -4,18 +4,18 @@
 
 ### Fixed
 
-- **Backup pruning:** a backup that can't be removed no longer stops pruning for good; it moves out of rollback's reach, the rest are still pruned, and the run warns. Leftovers without `.complete` go on the next prune instead of taking a place under the count limit, and staging folders and safety snapshots with a read-only folder are removed too. On Windows, read-only files in a backup no longer block its removal.
-- **`exuno memory check`:** no longer reports `![[embeds]]`, `[[note.md]]`, `[[folder/note]]`, a link that differs from the note's name only in case, or a link inside an indented code block or a ``` `` ``-style code span.
+- **Backup pruning:** a backup that can't be removed no longer blocks pruning of the others.
+- **`exuno memory check`:** stops flagging image embeds and links to notes that exist, such as `[[note.md]]` or `[[folder/note]]`.
 
 ## 0.50.1
 
 ### Fixed
 
-- **Backup pruning:** removes a backup whose copy holds a read-only folder instead of stopping halfway, and clears the leftovers such a stop used to leave (a `files/` copy without `.complete`) under the same count and age limits ([#80](https://github.com/yelmuratoff/exuno/issues/80)).
-- **`exuno memory check`:** reports a `[[name]]` link in the project store to a note the store doesn't hold, such as one that stayed in a tool's memory after `memory adopt` ([#92](https://github.com/yelmuratoff/exuno/issues/92)).
-- **Built-in skills:** `memory-review` and the `exuno` skill's references now cover the committed `.ai/memory/` store, `memory adopt`, and the guard's memory check.
-- **`_TEMPLATE.yaml`:** no longer says a tool's `enabled: false` turns it off; `tools.enabled` decides.
-- **`exuno --help`:** links to the renamed repository, lists `sync --quiet` and `--json`, mentions `memory adopt`, and shows `skills show exuno`. `memory --help` names the project store and the twice-indexed note check.
+- **Backup pruning:** backups that hold a read-only folder are pruned again, along with what earlier failed attempts left behind ([#80](https://github.com/yelmuratoff/exuno/issues/80)).
+- **`exuno memory check`:** reports a `[[link]]` in `.ai/memory/` to a note the store doesn't have ([#92](https://github.com/yelmuratoff/exuno/issues/92)).
+- **Built-in skills:** `memory-review` and `exuno` now describe the project memory store.
+- **Tool template:** no longer suggests that `enabled: false` turns a tool off.
+- **`exuno --help`:** points at the renamed repository and lists `sync --quiet` and `--json`.
 
 ## 0.50.0
 
