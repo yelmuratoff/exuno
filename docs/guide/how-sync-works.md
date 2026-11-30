@@ -7,20 +7,22 @@
 1. **Read the project.** Exuno reads `.ai/exuno.yaml` for the enabled tools, the source paths, and the outputs mode. It accepts two source layouts: the structured one `init` creates (`.ai/src/AGENTS.md`, `.ai/src/rules/`, ...) and an older flat one (`.ai/AGENTS.md`, `.ai/rules/`, ...), which it detects on its own.
 2. **Skip if nothing changed.** With `--if-stale`, Exuno compares the source files with the time of the last sync and exits at once when nothing is newer. It syncs anyway when the manifest was written by a different Exuno version (or by one older than the version header), so an upgrade reaches your files. The shell and git hooks use this.
 3. **Refuse unsafe input.** A source symlink pointing outside the project, or a version pin that doesn't match the running binary, stops the run before anything is written. See [sources outside the project](configuration.md#sources-outside-the-project) and [version pinning](team-and-automation.md#pin-the-exuno-version).
-4. **Add inherited content.** If the project inherits from a parent (`shared:`, see [Workspaces](workspaces-and-profiles.md)), Exuno fills the gaps in your source with the parent's files. It also adds the built-in `exuno` skill (see [Skills](skills.md#the-built-in-exuno-skill)). Both happen in memory; nothing is written into `.ai/src/`.
+4. **Add inherited content.** If the project inherits from a parent (`shared:`, see [Workspaces](workspaces-and-profiles.md)), Exuno fills the gaps in your source with the parent's files. It also adds the built-in `exuno` and `memory-review` skills (see [Skills](skills.md#the-built-in-exuno-skill)). Both happen in memory; nothing is written into `.ai/src/`.
 5. **Load every tool's config.** Each enabled tool's YAML is the shipped base with your override from `.ai/src/tools/` on top. See [where each setting comes from](#where-each-setting-comes-from) below.
 6. **Lock and check for hand edits.** Exuno takes a project lock so a second run can't start. If an earlier run was killed partway through, Exuno restores its backup and stops; run sync again. Otherwise it compares every generated file with the hash it recorded last time. If one was edited, the run stops. See [catching hand edits](#catching-hand-edits).
-7. **Back up.** Exuno copies everything it may change into `.ai/backups/`, including the file a `.gitignore` link points to. See [Backups and rollback](backups-and-rollback.md).
-8. **Write each tool's files.** For every tool, in this order:
+7. **Back up.** Exuno copies everything it may change into `.ai/backups/`, including `.gitignore`, `.gitattributes` when sync manages a block in it, and the file either one links to. See [Backups and rollback](backups-and-rollback.md).
+8. **Write each tool's files.** Tools go one at a time; a tool you turned off has the files earlier syncs recorded for it removed instead. For every enabled tool, in this order:
    - `AGENTS.md` is copied under the tool's name (`CLAUDE.md`, `GEMINI.md`, or `00-context.md` inside the rules folder for Amazon Q).
    - Rules are copied with the tool's extension and header, merged into one file, or listed as short references in the agents file.
+   - With [project memory](configuration.md#project-memory) on, the Project Memory section, and the tool's `import` line if it has one, is added to the end of the agents file.
    - Skills are copied as folders, or listed as an index in the agents file.
    - Commands use the first mode the tool supports: a native folder, then TOML (`format: toml`), then generated skills (`as_skills`, written to `<skills dest>/command-<name>/SKILL.md`), then a `## Commands` index in the agents file.
    - Subagents are copied, renamed, or converted to the tool's format.
+   - Manifests are rendered from their templates (the `plugin` target's `plugin.json` and marketplace files; see [Publishing](publishing.md)).
    - Settings, MCP, and hooks are resolved from your overrides and the shipped base.
    - A `post_sync` command runs only when `EXUNO_ALLOW_POST_SYNC=true` is set in the environment. The repository can't turn it on by itself.
    - Exuno never writes, copies, or removes an output through a symlink that leads outside the project, into `.ai/` or `.git/`, or into a source directory, and the same goes for a symlinked `.gitignore`. Such a write stops the run before anything is written and names the link and where it leads; `sync --dry-run` and `check` report it. Symlinks that stay among the outputs are followed as usual, and removing a link removes only the link.
-9. **Finish.** Exuno updates its block in `.gitignore` and writes `.ai/.sync-manifest`. Files that earlier syncs recorded for tools you turned off are removed; files nothing recorded stay. Old backups are pruned.
+9. **Finish.** Exuno updates its block in `.gitignore`, and with project memory on its block in `.gitattributes`, then writes `.ai/.sync-manifest`. Files nothing recorded stay where they are. Old backups are pruned.
 
 Running `exuno sync` twice in a row gives the same files. `exuno check` relies on that: it renders everything in memory and compares the result with what's on disk.
 
@@ -89,10 +91,11 @@ Exuno manages the files it wrote, which `.ai/.sync-manifest` records. A file in 
 | Target | What happens |
 | --- | --- |
 | Rules folders (`.claude/rules/`, `.cursor/rules/`, ...) | Files with the synced extension are managed. A recorded file whose source is gone is removed. |
-| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, ... | Replaced from `.ai/src/AGENTS.md` on every sync. |
+| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, ... | Replaced from `.ai/src/AGENTS.md` on every sync, plus the Project Memory section when memory is on. |
 | `settings.json`, `.mcp.json`, `hooks.json` | Replaced from their source, except the shared settings files described above. |
 | Skills, commands, and agents folders | Updated from the source. A recorded file or folder whose source is gone is removed; a file sync never wrote, such as a cache or `.DS_Store` inside a skill folder, stays. |
 | `.gitignore` | Only the block between `AI SYNC GENERATED START` and `END` is managed. |
+| `.gitattributes` | Only the same kind of block, holding `.ai/memory/MEMORY.md merge=union`. Sync writes it while project memory is on and empties it after you turn memory off. |
 
 If you already have tool config, `exuno init` adopts it into `.ai/src/` first. To move files by hand, see [Migrating existing tool configs](migrating.md#existing-tool-configs).
 

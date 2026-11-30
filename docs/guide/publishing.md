@@ -46,7 +46,7 @@ targets:
     exclude: ".agents/*"
 ```
 
-To change a template itself, put your version at the same path under `.ai/src/tools/plugin/manifests/`. That folder replaces the shipped set, so copy all three files, then edit the ones you need.
+To change a template itself, put your version at the same path under `.ai/src/tools/plugin/manifests/`. That folder replaces the shipped set, so copy all four files, then edit the ones you need.
 
 ## Publish
 

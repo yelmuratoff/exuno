@@ -62,4 +62,4 @@ exuno profile remove hub                    # delete the profile and its config-
 
 `exuno sync` builds every active profile along with your personal tools; `exuno sync --profile hub` builds your personal tools plus just that profile. The profile's overlay goes on top of the base and on top of a `shared:` overlay if you have one, so the two combine. Run the tool against the result with its config-home variable, for example `CLAUDE_CONFIG_DIR=~/.claude-hub claude`.
 
-Profile outputs are kept out of git and protected against hand edits like any other generated file. Some tools can't have profiles: MiniMax Code reads only project files, and a tool YAML can say `profile_supported: false`.
+Profile outputs are kept out of git and protected against hand edits like any other generated file. Some tools can't have profiles: MiniMax Code reads only project files, the `plugin` target publishes from the repository, and any tool YAML can say `profile_supported: false`.

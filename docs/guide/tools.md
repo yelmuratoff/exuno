@@ -44,7 +44,8 @@ MiniMax Code reads only files in the main project workspace, so it has no config
 | --- | --- | --- |
 | Rule `.md` | `.mdc` with YAML frontmatter | Cursor |
 | Rule `.md` | `.instructions.md` with an `applyTo` header | Copilot |
-| Rule `.md` | `.md` with a `trigger: always_on` header | Windsurf |
+| Rule `.md` | `.md` with a `trigger: always_on` header | Windsurf, Antigravity |
+| Rule `.md` | `.md` with an `inclusion: always` header (`fileMatch` for scoped rules) | Kiro |
 | Rules | One merged file | Zed |
 | Rules | A reference per rule (name and title) in the agents file | Codex, Gemini, Junie, Kimi Code, MiniMax Code, OpenCode |
 | Skill folders | An index (name and description) in the agents file | Amazon Q, Zed |

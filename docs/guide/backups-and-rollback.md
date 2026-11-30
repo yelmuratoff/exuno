@@ -1,10 +1,12 @@
 # Backups and rollback
 
-Every command that changes your files backs them up first. If it fails, Exuno puts everything back. If it succeeds but you didn't want it, `exuno rollback` undoes it.
+The commands that rewrite generated files back them up first. If one fails, Exuno puts everything back. If it succeeds but you didn't want it, `exuno rollback` undoes it.
 
 ## What gets backed up
 
-Before a real `init`, `sync`, `import`, or `mcp use --apply` writes anything, Exuno copies every path it may change into `.ai/backups/<backup-id>/`. That covers the tools' destinations, `.ai/.sync-manifest`, and the managed part of `.gitignore`. The backup folder ignores itself in git.
+Before a real `init`, `sync`, `import`, or `mcp use --apply` writes anything, Exuno copies every path it may change into `.ai/backups/<backup-id>/`. That covers the tools' destinations, `.ai/.sync-manifest`, `.gitignore`, and `.gitattributes` when sync manages a block in it.
+
+Commands that change only files inside `.ai/` make no backup: `add`, `enable`, `customize`, `adopt`, `memory promote`, and `memory adopt`, among others. Their changes show up in `git status`, and git is the way to undo them. The backup folder ignores itself in git.
 
 No backup is made for a dry run, a `sync --if-stale` that finds nothing to do, or a sync that stopped because of hand edits.
 

@@ -75,6 +75,21 @@ Each legacy file moves to `.ai/src/tools/<tool>/<resource>.<ext>`. If every `.ai
 
 `migrate` also finds the pre-0.6 `.agent/` folder (singular), which held `AGENTS.md`, `workflows/`, `rules/`, and `skills/` with no per-tool split. The current engine doesn't recognize it, so a normal `sync` never cleans it up. The dry run lists what's inside, and `--apply --yes` removes it. One `migrate --apply --yes` handles both the flat layout and `.agent/`.
 
+## Turning on project memory
+
+Projects set up before 0.50.0 have no `memory:` key, so upgrading changes nothing until you add one. To move agent notes into the committed [project store](configuration.md#project-memory):
+
+```bash
+# add to .ai/exuno.yaml:
+#   memory:
+#     enabled: true
+exuno sync                   # adds the Project Memory section and the .gitattributes block
+exuno memory adopt --dry-run # lists the notes it would copy from each tool's memory
+exuno memory adopt           # copies them into .ai/memory/
+```
+
+Read `.ai/memory/` before you commit it: the notes were written for one machine and can hold absolute paths or details you would rather not publish. After the commit, delete the copies `adopt` listed from each tool's memory, so the agent doesn't load every note twice.
+
 ## Upgrading with an AI assistant
 
 `exuno migrate` with no flags prints a prompt for a coding AI that can read your repository, and copies it to the clipboard with `pbcopy`, `wl-copy`, `xclip`, `xsel`, or `clip.exe`, whichever exists. Without a clipboard tool, it's still printed.

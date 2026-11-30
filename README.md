@@ -48,8 +48,8 @@ A sync goes through these steps:
 1. **Read the project.** Exuno reads `.ai/exuno.yaml` (which tools are on, where the sources are) and the files under `.ai/src/`.
 2. **Work out each tool's config.** Every tool is described by a YAML file that ships inside the binary: where its files go, which extension they get, what header they need. If you put a file with the same name in `.ai/src/tools/`, your values replace the shipped ones.
 3. **Stop if someone hand-edited a generated file.** Exuno remembers the hash of every file it wrote in `.ai/.sync-manifest`. If a generated file changed since the last sync, it stops and tells you which one, so the edit isn't lost.
-4. **Back up, then write.** Exuno copies everything it is about to change into `.ai/backups/`, then writes each tool's files. If anything fails, it puts the old files back. `exuno rollback` undoes a sync that worked but that you didn't want.
-5. **Record what it wrote.** Exuno updates the manifest and its block in `.gitignore`, and removes the files it wrote for tools you turned off.
+4. **Back up, then write.** Exuno copies everything it is about to change into `.ai/backups/`, then writes each tool's files and removes the ones it wrote earlier for tools you turned off. If anything fails, it puts the old files back. `exuno rollback` undoes a sync that worked but that you didn't want.
+5. **Record what it wrote.** Exuno updates the manifest and its block in `.gitignore`, plus one in `.gitattributes` when [project memory](#shared-agent-memory) is on.
 
 Rules apply everywhere by default. To make a rule apply only to certain files, give it `paths:` frontmatter with a list of globs. Exuno then writes each tool's own way of saying "only for these files" (`alwaysApply: false` for Cursor, `applyTo:` for Copilot, `trigger: glob` for Windsurf; Claude keeps `paths:`), so the agent loads the rule only when it works on a matching file.
 
@@ -122,15 +122,36 @@ By default the generated files are committed. That means:
 - Whoever changes the rules edits `.ai/src/`, runs `exuno sync`, and commits the source and the generated files together. `exuno setup-hooks` adds a pre-commit hook that enforces this, and `exuno check` in CI catches anyone who skips the hook. When the project has a `.github/` folder, `init` offers to add that CI job.
 - Agents are told to edit `.ai/src/` too. The shipped rules say so, and Claude Code gets a hook that blocks writes to generated files and names the source file to edit instead.
 
-`init` also pins the Exuno version in `.ai/exuno.yaml`. Every machine and CI then produce the same bytes. With committed outputs, `sync` and `check` stop if the installed version doesn't match; in `local` mode they only warn.
+`init` also pins the Exuno version in `.ai/exuno.yaml`. Every machine and CI then produce the same bytes. With committed outputs, `sync` and `check` stop if the installed version doesn't match; in `local` mode they only warn, unless `version_pin.mode` is `strict`.
 
 If you'd rather not commit generated files, use `exuno init --outputs local`. Then everyone needs Exuno installed and should run `exuno setup-hooks`, which syncs after each pull. Both modes are compared in [Team setup and automation](docs/guide/team-and-automation.md).
+
+## Shared agent memory
+
+Coding agents keep notes between sessions: decisions and their reasons, work in progress, traps they ran into. Each tool keeps those notes on one machine (Claude Code under `~/.claude/projects/`, Codex under `~/.codex/`), so a teammate, your other laptop, or another tool never sees them.
+
+With project memory on, the project's notes live in `.ai/memory/` and are committed with the code. `exuno init` turns it on for new projects.
+
+- Every sync adds a short "Project Memory" section to each tool's agents file. It tells the agent to read `.ai/memory/MEMORY.md` when a task starts and to save project facts there, one file per note. `CLAUDE.md` also imports the index, so Claude Code loads it at session start.
+- Personal notes, such as your preferences or corrections to how the agent works, stay in the tool's own memory.
+- Sync marks the index `merge=union` in `.gitattributes`, so two branches that each add a note merge without a conflict.
+- In Claude Code, the guard hook refuses a project note written to Claude's own memory and names the path in `.ai/memory/` to use instead.
+
+Notes reach the team the way code does, through review. To turn it on in an existing project, add this to `.ai/exuno.yaml`, run `exuno sync`, and run `exuno memory adopt` to copy in the notes your agents already wrote:
+
+```yaml
+memory:
+  enabled: true
+```
+
+`exuno memory check` finds broken indexes, duplicate notes, and paths that no longer exist, and the built-in `memory-review` skill walks an agent through a deeper review. The options are in [Project memory](docs/guide/configuration.md#project-memory).
 
 ## What goes in `.ai/src/`
 
 ```
 .ai/
-├── exuno.yaml          # project config: enabled tools, version pin, options
+├── exuno.yaml          # project config: enabled tools, version pin, memory, options
+├── memory/             # notes agents keep between sessions, committed (with project memory on)
 └── src/                # the source; edit only here
     ├── AGENTS.md       # who the agent is: role, approach, principles
     ├── rules/          # constraints, one file per topic
@@ -147,7 +168,7 @@ If you'd rather not commit generated files, use `exuno init --outputs local`. Th
 
 | In `.ai/src/` | What it is | What tools receive |
 | --- | --- | --- |
-| `AGENTS.md` | The agent's role and principles | Copied under each tool's name: `CLAUDE.md`, `GEMINI.md`, `.junie/AGENTS.md`, `AGENTS.md`, ... |
+| `AGENTS.md` | The agent's role and principles | Copied under each tool's name: `CLAUDE.md`, `GEMINI.md`, `.junie/AGENTS.md`, `AGENTS.md`, ... With project memory on, a Project Memory section is added at the end |
 | `rules/` | Constraints the agent always follows, or only for files matching `paths:` | Separate files with each tool's header, a merged file (Zed), or a short reference list in `AGENTS.md` |
 | `skills/` | Recipes in the [Agent Skills](https://agentskills.io) format: a folder with `SKILL.md` | Skill folders for every tool that supports them, otherwise an index in `AGENTS.md` |
 | `commands/` | Slash commands such as `/review` | Native commands where they exist, TOML for Gemini, generated skills for Codex, Kimi, and Kiro, an index for Amazon Q and Zed |
@@ -197,7 +218,7 @@ Turn tools on with `exuno enable <tool>` and see their status with `exuno list`.
 | `simplify [tool]` / `resolve` | Clean up overrides that match the defaults, or reconcile them interactively |
 | `refresh` | Bring new shipped templates into `.ai/src/` |
 | `dedupe` | Remove source files that duplicate a parent project's |
-| `skills list\|show\|check` | Inspect the project's skills |
+| `skills list\|show\|check\|catalog` | Inspect the project's skills or a skill catalog |
 | `memory list\|check\|review\|promote\|adopt` | Read and check the notes coding agents keep for themselves, turn one into a rule, or copy project notes into the committed `.ai/memory/` store |
 | `mcp list\|show\|validate\|render\|use` | Work with a local catalog of MCP servers |
 | `profile add\|list\|remove` | Manage separate config homes, such as work and personal |
@@ -229,7 +250,7 @@ exuno check                      # in CI: fail when generated files don't match 
 | Guide | Read it when you want to know |
 | --- | --- |
 | [How sync works](docs/guide/how-sync-works.md) | What happens during a sync, where each setting comes from, how hand edits are caught, and [what the terms mean](docs/guide/how-sync-works.md#words-used-in-these-docs) |
-| [Configuration](docs/guide/configuration.md) | Every `exuno.yaml` option, tool YAML fields, overrides, sources outside the project, adding a tool |
+| [Configuration](docs/guide/configuration.md) | Every `exuno.yaml` option, tool YAML fields, overrides, sources outside the project, project memory, adding a tool |
 | [Supported tools](docs/guide/tools.md) | What each tool receives, format conversions, models and providers |
 | [Publishing](docs/guide/publishing.md) | Getting your skills onto claude.ai, ChatGPT, and Codex through a plugin in your repository |
 | [Skills](docs/guide/skills.md) | Skill categories, inspecting skills, the built-in `exuno` and `memory-review` skills, hiding personal skills |
@@ -296,12 +317,12 @@ source code. Third-party components retain their original licenses; see
 
 ```bash
 # Exuno itself
-rm -rf ~/.exuno && rm -f /usr/local/bin/exuno /usr/local/bin/agentsync
+rm -rf ~/.exuno && rm -f /usr/local/bin/exuno /usr/local/bin/agentsync ~/.local/bin/exuno ~/.local/bin/agentsync
 # If a source install added AGENTSYNC_HOME to ~/.zshrc, remove that line
 
-# One project
+# One project (this also deletes .ai/memory/; keep a copy if you want the notes)
 rm -rf .ai/
-# Then delete the AI SYNC GENERATED block from .gitignore
+# Then delete the AI SYNC GENERATED block from .gitignore and .gitattributes
 ```
 
 <!-- ---

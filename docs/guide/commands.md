@@ -14,33 +14,33 @@ Every command prints its own options and examples with `exuno <command> --help`.
 | `sync` | | Write every enabled tool's files (`--only`, `--skip`, `--profile`, `--dry-run`, `--force`, `--if-stale`, `--quiet`, `--json`, `--workspace`) |
 | `check` | | Exit 0 if outputs match the source, 1 if not |
 | `rollback [backup-id]` | | Restore the latest or a chosen backup (`--list`, `--dry-run`, `--force`, `--yes`) |
-| `enable <tools…>` | | Turn tools on and copy their settings and hooks into `.ai/src/tools/` for editing |
+| `enable <tools…>` | | Turn tools on and copy their settings and hooks into `.ai/src/tools/` for editing (`--scaffold`, `--no-scaffold`, `--yes`) |
 | `disable <tools…>` | | Turn tools off |
 | `list` | `ls` | Show tools and their status |
 | `add <kind> <name>` | | Create a `rule`, `skill`, `command`, `subagent`, or `mcp` server |
-| `adopt <file>` | | Copy a hand edit in a generated file back into `.ai/src/` (`--all` for every edited file) |
-| `customize <tool> [resource]` | | Create an override for one tool |
-| `show <tool>` | | Print a tool's final config, after overrides |
-| `diff [tool]` | | Show your overrides next to the defaults |
-| `simplify [tool]` | | Remove override fields that match the defaults (`--apply`) |
-| `resolve` | | Reconcile overrides with the defaults interactively |
-| `refresh` | | Bring new shipped templates into `.ai/src/` with a three-way diff (`--status` lists the ones you declined) |
-| `dedupe` | | Remove source files that duplicate a parent `.ai/src/`, interactively |
+| `adopt <file>` | | Copy a hand edit in a generated file back into `.ai/src/` (`--all` for every edited file, `--dry-run`, `--yes`) |
+| `customize <tool> [resource]` | | Create an override for one tool; `resource` is `tool`, `hooks`, `mcp`, or `settings` (`--full` copies the whole base, `--yes`) |
+| `show <tool> [resource]` | | Print a tool's final config, after overrides (`--base` for the shipped one) |
+| `diff [tool] [resource]` | | Show your overrides next to the defaults |
+| `simplify [tool]` | | Remove override fields that match the defaults (`--apply`, `--yes`) |
+| `resolve [tool]` | | Reconcile overrides with the defaults interactively |
+| `refresh` | | Bring new shipped templates into `.ai/src/` with a three-way diff (`--only`, `--include-agents-md`, `--include-deleted`, `--review`, `--status`, `--dry-run`, `--yes`) |
+| `dedupe` | | Remove source files that duplicate a parent `.ai/src/`, interactively (`--against <path>`, `--workspace`, `--yes`) |
 | `migrate` | | Upgrade an older project, or print a prompt that helps an AI do it |
-| `profile <cmd>` | | Manage config-home profiles: `add`, `list`, `remove` |
+| `profile <cmd>` | | Manage config-home profiles: `add <name>` (`--tools`, `--adopt`), `list`, `remove <name>` (`--yes`) |
 | `doctor` | | Check the setup; report drift, config warnings, cross-project notes, and how many `memory check` findings this project's agent memory holds |
-| `skills list\|show\|check` | | Inspect the project's skills and their `SKILL.md` metadata (`--profile <name>`) |
+| `skills list\|show\|check\|catalog` | | Inspect the project's skills and their `SKILL.md` metadata, or a skill catalog (`--profile <name>`, `--include`, `--exclude`) |
 | `memory list\|check\|review\|promote\|adopt` | | Read and check the notes coding agents keep for themselves across tools and config homes, print a review brief for an agent, turn a note into a rule, or copy project notes into the [project store](configuration.md#project-memory) (`--all`, `--stale-days <n>`, `--json`, `--rule <name>`, `--dry-run`) |
 | `mcp list\|show\|validate\|render\|use` | | Read a local MCP catalog and prepare a per-tool source, without running any server |
 | `generate [context]` | `gen` | Print a prompt that drafts `.ai/src/` for your project |
 | `setup-hooks` | | Install the git hooks the project's `outputs:` mode needs (`--pre-commit` in `local` mode) |
 | `shell-init [zsh\|bash]` | | Print a shell hook that syncs a project when you `cd` into it |
-| `export` | | Bundle `.ai/src/` and the config as `.tar.gz` or `.zip`; `--skill <name>` packages one skill |
-| `import <src>` | | Bring in config or skills from a git remote (any ref or folder), an archive, or a folder |
-| `update [version]` | | Replace the binary with the latest release, or a given one |
+| `export` | | Bundle `.ai/src/` and the config as `.tar.gz` or `.zip`; `--skill <name>` packages one skill (`--output`, `--dry-run`) |
+| `import <src>` | | Bring in config or skills from a git remote (any ref or folder), an archive, or a folder (`--ref`, also `-b`/`--branch`) |
+| `update [version]` | | Replace the binary with the latest release, or a given one (`--strict` fails when upstream changed a field you override) |
 | `upgrade-config` | | Move `exuno_version` in `exuno.yaml` to the installed version |
-| `release` | | Bump the version, tag, and push (for maintainers) |
-| `version` | `-v` | Print the version |
+| `release [major\|minor\|patch]` | | Bump the version, tag, and push (for maintainers; `--no-push`) |
+| `version` | `-v`, `--version` | Print the version |
 | `help` | `-h` | Show help |
 
 ## `init`
@@ -157,9 +157,11 @@ None of these start a server or contact an endpoint, and `use` doesn't run `sync
 
 Coding agents keep notes for themselves between sessions, and each tool hides them in its own config home. `exuno memory list` prints them as one table: tool, project, name, type, last modified, description, and path. It reads the stores the `memory:` block of each tool's YAML declares. Claude Code and Codex ship with one, and a profile variant such as `claude-hub` is read in its own config home. Run from a profile's session, where `CLAUDE_CONFIG_DIR` points at that home, the base tool still reads its own `~/.claude`. For any other tool, add a `memory:` block to `.ai/src/tools/<tool>.yaml`; the options are in [`_TEMPLATE.yaml`](../../lib/templates/tools/_TEMPLATE.yaml).
 
+When the project has [project memory](configuration.md#project-memory) on, its committed store, `.ai/memory/` by default, is one more row with the tool name `project`, and `check` and `review` cover it too.
+
 By default you get this project's store plus the stores every project shares. `--all` reads every project's store. Run it from the project root, the folder that holds `.ai/`. Outside a project, including inside `.ai/` itself, it reads only the shipped tools, misses the profile homes and tools your `.ai/src/tools/` adds, and says so on stderr with the folder to run from.
 
-`exuno memory check` reports problems that make a tool skip or misread a note: an index longer than the tool loads, a note the index doesn't list, an index link to a missing note, and a `type` outside the tool's list. It also flags what a note says that has stopped being true or safe: a path in inline code under your home that no longer exists, and a line shaped like a credential (reported by line number, never printed). A note that copies another note, or copies a file in `.ai/src/`, is reported too; this compares text, so a lesson retold in other words is left to the review skill. With `--all` it also points out a note name found in several projects, which may belong in one shared rule in `.ai/src/`. `--stale-days <n>` adds notes last modified more than `n` days ago. It exits 1 when it reports anything.
+`exuno memory check` reports problems that make a tool skip or misread a note: an index longer than the tool loads, a note the index doesn't list, an index link to a missing note, a note the index lists more than once, and a `type` outside the tool's list. It also flags what a note says that has stopped being true or safe: a path in inline code under your home that no longer exists, and a line shaped like a credential (reported by line number, never printed). A note that copies another note, or copies a file in `.ai/src/`, is reported too; this compares text, so a lesson retold in other words is left to the review skill. With `--all` it also points out a note name found in several projects, which may belong in one shared rule in `.ai/src/`. `--stale-days <n>` adds notes last modified more than `n` days ago. It exits 1 when it reports anything.
 
 Both commands only read. `--json` prints one JSON value on stdout for scripts.
 
