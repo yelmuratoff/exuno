@@ -323,7 +323,7 @@ fn sweep_stale_staging(store: &str, now: SystemTime, retention: Retention) {
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age >= Duration::from_secs(24 * 60 * 60));
         if stale {
-            let _ = remove_all(&entry.path());
+            let _ = remove_snapshot(&entry.path());
         }
     }
 }
@@ -454,7 +454,7 @@ fn create_at(
     let id = match stage_snapshot(&stage, &canonical, &prepared, operation, now) {
         Ok(id) => id,
         Err(e) => {
-            let _ = remove_all(&stage);
+            let _ = remove_snapshot(&stage);
             return Err(e);
         }
     };
@@ -466,11 +466,11 @@ fn create_at(
     }
     let snapshot = format!("{store}/{snapshot_id}");
     if let Err(e) = std::fs::rename(&stage, &snapshot) {
-        let _ = remove_all(&stage);
+        let _ = remove_snapshot(&stage);
         return Err(Error::io(&snapshot, e));
     }
     if let Err(e) = write_store_file(&store, ".latest", format!("{snapshot_id}\n").as_bytes()) {
-        let _ = remove_all(Path::new(&snapshot));
+        let _ = remove_snapshot(Path::new(&snapshot));
         return Err(e);
     }
     Ok(snapshot)
@@ -842,7 +842,29 @@ fn allow_removal(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+// Windows refuses to delete a read-only file, and `copy_preserving` keeps the
+// attribute from the source.
+#[cfg(windows)]
+fn allow_removal(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return Ok(());
+    }
+    if meta.permissions().readonly() {
+        let mut writable = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        std::fs::set_permissions(path, writable)?;
+    }
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            allow_removal(&entry?.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn allow_removal(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
@@ -875,7 +897,7 @@ pub fn latest(supplied_root: &str) -> Result<Option<String>, Error> {
 /// `_rollback_discard_safety`: remove a safety snapshot no restore will use and
 /// put `.latest` back.
 pub fn discard_safety(store: &str, safety: &str, previous_latest: &str) -> std::io::Result<()> {
-    remove_all(Path::new(safety))?;
+    remove_snapshot(Path::new(safety))?;
     if previous_latest.is_empty() {
         return match std::fs::remove_file(format!("{store}/.latest")) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -913,6 +935,8 @@ pub fn list(supplied_root: &str) -> Result<Vec<(String, String, String)>, Error>
 
 /// `backup_prune`: a snapshot survives when it is among the newest `limit` and
 /// at most `max_age` whole UTC days old; 0 disables a bound; the latest stays.
+/// A leftover no rollback can use goes whatever the bounds. A removal that
+/// fails is skipped so the rest still go, and the first failure is returned.
 /// Under `preserve` the bounds are still validated and nothing is removed.
 pub fn prune(
     supplied_root: &str,
@@ -920,7 +944,14 @@ pub fn prune(
     max_age: Option<&str>,
     retention: Retention,
 ) -> Result<(), Error> {
-    prune_at(supplied_root, limit, max_age, SystemTime::now(), retention)
+    prune_at(
+        supplied_root,
+        limit,
+        max_age,
+        SystemTime::now(),
+        retention,
+        remove_snapshot,
+    )
 }
 
 fn prune_at(
@@ -929,6 +960,7 @@ fn prune_at(
     max_age: Option<&str>,
     now: SystemTime,
     retention: Retention,
+    remove: fn(&Path) -> std::io::Result<()>,
 ) -> Result<(), Error> {
     let (limit, max_age) = validate_limits(limit, max_age)?;
     if retention == Retention::Preserve {
@@ -937,12 +969,14 @@ fn prune_at(
 
     let canonical = canonical_root(supplied_root)?;
     let store = validate_store(&canonical)?;
-    let mut snapshots = complete_snapshots(&store);
-    snapshots.extend(snapshot_leftovers(&store));
-    if snapshots.is_empty() {
-        return Ok(());
+    let mut failed = None;
+    for leftover in snapshot_leftovers(&store) {
+        discard(&leftover, remove, &mut failed);
     }
-    snapshots.sort();
+    let snapshots = complete_snapshots(&store);
+    if snapshots.is_empty() {
+        return failed.map_or(Ok(()), Err);
+    }
     let latest = latest(&canonical)?.unwrap_or_default();
 
     let today = days_since_epoch(now);
@@ -953,27 +987,32 @@ fn prune_at(
             && snapshot_day(&paths::leaf(&candidate))
                 .is_some_and(|day| today - day > max_age as i64);
         if too_old {
-            remove_snapshot(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
+            discard(&candidate, remove, &mut failed);
         } else {
             survivors.push(candidate);
         }
     }
 
-    if limit == 0 || survivors.len() as u64 <= limit {
-        return Ok(());
-    }
-    let mut remove_count = survivors.len() as u64 - limit;
-    for candidate in survivors {
-        if remove_count == 0 {
-            break;
+    if limit != 0 && survivors.len() as u64 > limit {
+        let mut remove_count = survivors.len() as u64 - limit;
+        for candidate in survivors {
+            if remove_count == 0 {
+                break;
+            }
+            if candidate == latest {
+                continue;
+            }
+            discard(&candidate, remove, &mut failed);
+            remove_count -= 1;
         }
-        if candidate == latest {
-            continue;
-        }
-        remove_snapshot(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
-        remove_count -= 1;
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
+}
+
+fn discard(path: &str, remove: fn(&Path) -> std::io::Result<()>, failed: &mut Option<Error>) {
+    if let Err(e) = remove(Path::new(path)) {
+        failed.get_or_insert(Error::io(path, e));
+    }
 }
 
 /// `_backup_snapshot_age_days` without the subtraction: the UTC day of an id's
@@ -1318,22 +1357,53 @@ mod tests {
         .unwrap();
         assert!(newest.ends_with(&format!("-sync-{}-2", std::process::id())));
 
-        prune_at(&p.root, Some("10"), Some("0"), now, Retention::Bounded).unwrap();
+        prune_at(
+            &p.root,
+            Some("10"),
+            Some("0"),
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
         assert!(p.path(".ai/backups/20200101T000000Z-sync-1").exists());
-        prune_at(&p.root, None, None, now, Retention::Bounded).unwrap();
+        prune_at(
+            &p.root,
+            None,
+            None,
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
         assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
         assert!(p.path(".ai/backups/not-a-timestamp").exists());
 
-        prune_at(&p.root, Some("2"), Some("30"), now, Retention::Bounded).unwrap();
+        prune_at(
+            &p.root,
+            Some("2"),
+            Some("30"),
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
         assert!(!Path::new(&first).exists());
         assert!(!Path::new(&second).exists());
         assert!(p.path(".ai/backups/not-a-timestamp").exists());
         assert_eq!(latest(&p.root).unwrap(), Some(newest));
 
         assert_eq!(
-            prune_at(&p.root, Some("x"), None, now, Retention::Bounded)
-                .unwrap_err()
-                .to_string(),
+            prune_at(
+                &p.root,
+                Some("x"),
+                None,
+                now,
+                Retention::Bounded,
+                remove_snapshot
+            )
+            .unwrap_err()
+            .to_string(),
             "Backup limit must be a non-negative integer: x"
         );
     }
@@ -1359,25 +1429,81 @@ mod tests {
             ".ai/backups/20200103T000000Z-sync-3/metadata",
             "schema=1\noperation=sync\n",
         );
-        prune_at(&p.root, Some("0"), Some("30"), now, Retention::Bounded).unwrap();
+        prune_at(
+            &p.root,
+            Some("0"),
+            Some("30"),
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
         assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
         assert!(!p.path(".ai/backups/20200102T000000Z-sync-2").exists());
         assert!(p.path(".ai/backups/not-a-snapshot").exists());
         assert!(p.path(".ai/backups/20200103T000000Z-sync-3").exists());
 
+        p.fake_snapshot("20260901T000000Z-sync-4");
+        p.fake_snapshot("20260902T000000Z-sync-6");
         p.write(
-            ".ai/backups/20260901T000000Z-sync-5/files/AGENTS.md",
+            ".ai/backups/20260903T000000Z-sync-5/files/AGENTS.md",
             "recent\n",
         );
-        p.fake_snapshot("20260902T000000Z-sync-4");
-        prune_at(&p.root, Some("1"), Some("0"), now, Retention::Bounded).unwrap();
-        assert!(!p.path(".ai/backups/20260901T000000Z-sync-5").exists());
-        assert_eq!(
-            latest(&p.root).unwrap(),
-            Some(p.abs(".ai/backups/20260902T000000Z-sync-4"))
+        prune_at(
+            &p.root,
+            Some("2"),
+            Some("0"),
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
+        assert!(!p.path(".ai/backups/20260903T000000Z-sync-5").exists());
+        assert!(
+            p.path(".ai/backups/20260901T000000Z-sync-4/.complete")
+                .exists()
+        );
+        assert!(
+            p.path(".ai/backups/20260902T000000Z-sync-6/.complete")
+                .exists()
         );
     }
 
+    fn refuse_the_first(path: &Path) -> std::io::Result<()> {
+        if path.ends_with("20200101T000000Z-sync-1") {
+            return Err(std::io::Error::other("refused"));
+        }
+        remove_snapshot(path)
+    }
+
+    #[test]
+    fn a_removal_that_fails_leaves_the_rest_to_prune_and_is_reported() {
+        let p = Project::new();
+        p.write(
+            ".ai/backups/20200101T000000Z-sync-1/files/AGENTS.md",
+            "stuck\n",
+        );
+        p.fake_snapshot("20200102T000000Z-sync-2");
+        p.fake_snapshot("20200103T000000Z-sync-3");
+        p.fake_snapshot("20260901T000000Z-sync-4");
+        let now = at(1_789_323_442);
+        let refused = prune_at(
+            &p.root,
+            Some("1"),
+            Some("0"),
+            now,
+            Retention::Bounded,
+            refuse_the_first,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("20200101T000000Z-sync-1"), "{refused}");
+        assert!(!p.path(".ai/backups/20200102T000000Z-sync-2").exists());
+        assert!(!p.path(".ai/backups/20200103T000000Z-sync-3").exists());
+        assert!(p.path(".ai/backups/20260901T000000Z-sync-4").exists());
+    }
+
+    // `chmod 0555` has no Windows counterpart; there read-only is a file attribute.
     #[cfg(unix)]
     #[test]
     fn pruning_removes_a_snapshot_whose_copy_holds_a_read_only_folder() {
@@ -1398,6 +1524,7 @@ mod tests {
             Some("1"),
             at(1_789_323_442),
             Retention::Bounded,
+            remove_snapshot,
         )
         .unwrap();
         assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
@@ -1409,7 +1536,15 @@ mod tests {
         p.fake_snapshot("20200101T000000Z-sync-1");
         p.write(".ai/backups/.latest", "20200101T000000Z-sync-1\n");
         let now = at(1_789_323_442);
-        prune_at(&p.root, Some("10"), Some("1"), now, Retention::Bounded).unwrap();
+        prune_at(
+            &p.root,
+            Some("10"),
+            Some("1"),
+            now,
+            Retention::Bounded,
+            remove_snapshot,
+        )
+        .unwrap();
         assert_eq!(
             latest(&p.root).unwrap(),
             Some(p.abs(".ai/backups/20200101T000000Z-sync-1"))
@@ -1537,13 +1672,28 @@ mod tests {
         )
         .unwrap();
         assert!(p.path(".ai/backups/.tmp.sync.abandoned").exists());
-        prune_at(&p.root, Some("1"), Some("1"), now, Retention::Preserve).unwrap();
+        prune_at(
+            &p.root,
+            Some("1"),
+            Some("1"),
+            now,
+            Retention::Preserve,
+            remove_snapshot,
+        )
+        .unwrap();
         assert!(p.path(".ai/backups/20200101T000000Z-sync-1").exists());
         assert!(p.path(".ai/backups/20200102T000000Z-sync-2").exists());
         assert_eq!(
-            prune_at(&p.root, Some("x"), None, now, Retention::Preserve)
-                .unwrap_err()
-                .to_string(),
+            prune_at(
+                &p.root,
+                Some("x"),
+                None,
+                now,
+                Retention::Preserve,
+                remove_snapshot
+            )
+            .unwrap_err()
+            .to_string(),
             "Backup limit must be a non-negative integer: x"
         );
     }

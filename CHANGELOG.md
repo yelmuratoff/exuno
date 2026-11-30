@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Backup pruning:** a backup that can't be removed no longer stops pruning for good; the rest are still pruned and the run warns. Leftovers without `.complete` go on the next prune instead of taking a place under the count limit, and staging folders and safety snapshots with a read-only folder are removed too. On Windows, read-only files in a backup no longer block its removal.
+- **`exuno memory check`:** no longer reports `![[embeds]]`, `[[note.md]]`, `[[folder/note]]`, a link that differs from the note's name only in case, or a link inside an indented code block or a ``` `` ``-style code span.
+
 ## 0.50.1
 
 ### Fixed

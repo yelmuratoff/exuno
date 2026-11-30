@@ -45,21 +45,34 @@ pub fn missing_paths(body: &str, home: Option<&Path>) -> Vec<String> {
 /// note that explains the syntax shows `[[name]]` as an example.
 pub fn wikilinks(body: &str) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
-    let mut fenced = false;
+    let mut fence: Option<(char, usize)> = None;
     for line in body.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            fenced = !fenced;
+        let trimmed = line.trim_start();
+        if let Some((mark, len)) = fence_run(trimmed) {
+            match fence {
+                None => fence = Some((mark, len)),
+                Some((open, open_len))
+                    if mark == open && len >= open_len && trimmed[len..].trim().is_empty() =>
+                {
+                    fence = None
+                }
+                Some(_) => {}
+            }
             continue;
         }
-        if fenced {
+        if fence.is_some() || is_indented_code(line) {
             continue;
         }
-        for prose in line.split('`').step_by(2) {
-            for rest in prose.split("[[").skip(1) {
-                let Some((inner, _)) = rest.split_once("]]") else {
+        for prose in outside_code_spans(line) {
+            for (at, _) in prose.match_indices("[[") {
+                if prose[..at].ends_with('!') {
+                    continue;
+                }
+                let Some((inner, _)) = prose[at + 2..].split_once("]]") else {
                     continue;
                 };
-                let target = inner.split(['|', '#']).next().unwrap_or("").trim();
+                let target = inner.split(['|', '#']).next().unwrap_or("");
+                let target = target.trim().trim_end_matches('\\').trim();
                 if !target.is_empty() && !targets.iter().any(|seen| seen == target) {
                     targets.push(target.to_string());
                 }
@@ -67,6 +80,59 @@ pub fn wikilinks(body: &str) -> Vec<String> {
         }
     }
     targets
+}
+
+/// The marker and length of a line that opens or closes a fenced block.
+fn fence_run(trimmed: &str) -> Option<(char, usize)> {
+    let mark = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let len = trimmed.chars().take_while(|c| *c == mark).count();
+    (len >= 3).then_some((mark, len))
+}
+
+/// A line indented four spaces or a tab that is not a list item.
+fn is_indented_code(line: &str) -> bool {
+    if !(line.starts_with("    ") || line.starts_with('\t')) {
+        return false;
+    }
+    let item = line.trim_start();
+    let numbered = item
+        .split_once(". ")
+        .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    !(item.starts_with("- ") || item.starts_with("* ") || item.starts_with("+ ") || numbered)
+}
+
+/// The parts of a line outside code spans, where a span closes on a backtick
+/// run as long as the one that opened it.
+fn outside_code_spans(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    while let Some(offset) = line[at..].find('`') {
+        let open = at + offset;
+        let run = line[open..].bytes().take_while(|b| *b == b'`').count();
+        let ticks = &line[open..open + run];
+        let mut search = open + run;
+        let mut close = None;
+        while let Some(found) = line[search..].find(ticks) {
+            let begin = search + found;
+            let len = line[begin..].bytes().take_while(|b| *b == b'`').count();
+            if len == run {
+                close = Some(begin + run);
+                break;
+            }
+            search = begin + len;
+        }
+        match close {
+            Some(end) => {
+                parts.push(&line[start..open]);
+                start = end;
+                at = end;
+            }
+            None => at = open + run,
+        }
+    }
+    parts.push(&line[start..]);
+    parts
 }
 
 /// Inline code spans outside fenced blocks: example output in a fence names
@@ -169,6 +235,12 @@ mod tests {
     fn wikilinks_read_prose_targets_once_without_alias_or_heading() {
         let body = "See [[a]] and [[ b | B ]], [[a#top]], [[]], `[[code]]`, [[open\n```\n[[fenced]]\n```\n[[c]]";
         assert_eq!(wikilinks(body), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn wikilinks_skip_embeds_indented_code_and_longer_code_spans() {
+        let body = "![[diagram.png]] ``a `[[span]]` b`` | [[d\\|D]] |\n    [[indented]]\n    - [[nested]]\n````\n~~~\n[[still-fenced]]\n````\n[[e]]";
+        assert_eq!(wikilinks(body), ["d", "nested", "e"]);
     }
 
     #[test]
