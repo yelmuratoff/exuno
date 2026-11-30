@@ -819,7 +819,22 @@ fn snapshot_dirs(store: &str, keep: impl Fn(&Path) -> bool) -> Vec<String> {
 
 /// Removes a snapshot even when its `files/` copy kept a folder's read-only
 /// mode, which would otherwise stop the removal after `.complete` is gone.
+/// A visible snapshot is first renamed to a hidden `.tmp.prune.` name, so a
+/// removal that fails partway leaves nothing rollback reads, only staging the
+/// next sweep retries.
 fn remove_snapshot(path: &Path) -> std::io::Result<()> {
+    let leaf = path
+        .file_name()
+        .map(|name| name.disk_text())
+        .unwrap_or_default();
+    let hidden = match path.parent() {
+        Some(store) if !leaf.is_empty() && !leaf.starts_with('.') => {
+            let target = store.join(format!(".tmp.prune.{leaf}"));
+            std::fs::rename(path, &target).map(|()| target)
+        }
+        _ => Ok(path.to_path_buf()),
+    };
+    let path = hidden.as_deref().unwrap_or(path);
     allow_removal(path)?;
     remove_all(path)
 }
@@ -1528,6 +1543,10 @@ mod tests {
         )
         .unwrap();
         assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
+        assert!(
+            !p.path(".ai/backups/.tmp.prune.20200101T000000Z-sync-1")
+                .exists()
+        );
     }
 
     #[test]

@@ -47,6 +47,9 @@ pub fn wikilinks(body: &str) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for line in body.lines() {
+        if fence.is_none() && is_indented_code(line) {
+            continue;
+        }
         let trimmed = line.trim_start();
         if let Some((mark, len)) = fence_run(trimmed) {
             match fence {
@@ -60,7 +63,7 @@ pub fn wikilinks(body: &str) -> Vec<String> {
             }
             continue;
         }
-        if fence.is_some() || is_indented_code(line) {
+        if fence.is_some() {
             continue;
         }
         for prose in outside_code_spans(line) {
@@ -95,9 +98,9 @@ fn is_indented_code(line: &str) -> bool {
         return false;
     }
     let item = line.trim_start();
-    let numbered = item
-        .split_once(". ")
-        .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let digits = item.bytes().take_while(u8::is_ascii_digit).count();
+    let numbered =
+        digits > 0 && (item[digits..].starts_with(". ") || item[digits..].starts_with(") "));
     !(item.starts_with("- ") || item.starts_with("* ") || item.starts_with("+ ") || numbered)
 }
 
@@ -239,8 +242,11 @@ mod tests {
 
     #[test]
     fn wikilinks_skip_embeds_indented_code_and_longer_code_spans() {
-        let body = "![[diagram.png]] ``a `[[span]]` b`` | [[d\\|D]] |\n    [[indented]]\n    - [[nested]]\n````\n~~~\n[[still-fenced]]\n````\n[[e]]";
-        assert_eq!(wikilinks(body), ["d", "nested", "e"]);
+        let body = "![[diagram.png]] ``a `[[span]]` b`` | [[d\\|D]] |\n\n    [[indented]]\n    ```\n[[after-indented-fence]]\n\n- top\n    - [[nested]]\n    2) [[numbered]]\n````\n~~~\n[[still-fenced]]\n````\n[[e]]";
+        assert_eq!(
+            wikilinks(body),
+            ["d", "after-indented-fence", "nested", "numbered", "e"]
+        );
     }
 
     #[test]

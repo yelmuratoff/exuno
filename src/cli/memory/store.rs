@@ -415,15 +415,16 @@ pub fn findings(
 /// Whether `[[target]]` names `note`, ignoring case and a trailing `.md`: by
 /// its frontmatter `name`, its path in the store, or its file name.
 fn answers_to(note: &Note, target: &str) -> bool {
-    let target = target.to_lowercase();
-    let target = target.strip_suffix(".md").unwrap_or(&target);
+    let whole = target.to_lowercase();
+    let name = note.name.to_lowercase();
+    let target = whole.strip_suffix(".md").unwrap_or(&whole);
     let path = note
         .rel
         .strip_suffix(".md")
         .unwrap_or(&note.rel)
         .to_lowercase();
     let stem = path.rsplit('/').next().unwrap_or(&path);
-    note.name.to_lowercase() == target || path == target || stem == target
+    name == whole || name == target || path == target || stem == target
 }
 
 fn oversized(spec: &Spec, text: &str, bytes: usize) -> Option<String> {
