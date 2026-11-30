@@ -1,7 +1,7 @@
 //! `exuno sync`: `lib/sync.sh` with its transaction. The render writes the
 //! project in place, as Bash does; a failure after the backup restores it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::check;
 use crate::engine::keyed;
@@ -697,13 +697,15 @@ fn start_transaction(
     let root = s.paths.root.clone();
     let mut targets = run.backup_targets.clone();
     if run.update_gitignore {
-        let link = format!("{root}/.gitignore");
-        if Path::new(&link).is_symlink()
-            && let Ok(target) = std::fs::canonicalize(&link)
-        {
-            targets.push(crate::paths::from_disk(&target));
+        for name in managed_git_files(run, &root) {
+            let link = format!("{root}/{name}");
+            if Path::new(&link).is_symlink()
+                && let Ok(target) = std::fs::canonicalize(&link)
+            {
+                targets.push(crate::paths::from_disk(&target));
+            }
+            targets.push(link);
         }
-        targets.push(link);
     }
     targets.push(format!("{root}/{}", manifest::REL));
     s.interrupt = Some(Interrupt::arm());
@@ -717,6 +719,36 @@ fn start_transaction(
     tx.backup = Some(path);
     tx.active = true;
     Ok(())
+}
+
+const GITATTRIBUTES: &str = ".gitattributes";
+
+/// The git files whose managed block this run keeps, behind `gitignore.update`:
+/// `.gitattributes` only while project memory is on or its block remains.
+fn managed_git_files(run: &Run, root: &str) -> Vec<&'static str> {
+    let mut names = vec![".gitignore"];
+    if run.memory.is_some() || gitignore::has_managed_block(&Path::new(root).join(GITATTRIBUTES)) {
+        names.push(GITATTRIBUTES);
+    }
+    names
+}
+
+/// Where to write the managed block of `name`: refused when the path is not
+/// a safe output.
+fn managed_git_file(s: &mut Session, root: &str, name: &str) -> Result<PathBuf, Stop> {
+    if let Some(reason) = s.paths.unsafe_output(&format!("{root}/{name}"), true) {
+        let refusal = Error::UnsafeOutput {
+            action: "write",
+            path: name.to_string(),
+            reason,
+        };
+        s.log.error(&refusal.to_string());
+        return Err(Stop(1));
+    }
+    // A rename would replace a link with a plain file, so an in-project link
+    // is written at the file it points to.
+    let link = Path::new(root).join(name);
+    Ok(std::fs::canonicalize(&link).unwrap_or(link))
 }
 
 /// `_finalize_run`.
@@ -734,22 +766,18 @@ fn finalize(
             ignored.extend(run.gitignore_generated.iter().cloned());
             ignored.push(manifest::REL.to_string());
         }
-        if let Some(reason) = s.paths.unsafe_output(&format!("{root}/.gitignore"), true) {
-            let refusal = Error::UnsafeOutput {
-                action: "write",
-                path: ".gitignore".to_string(),
-                reason,
-            };
-            s.log.error(&refusal.to_string());
-            return Err(Stop(1));
-        }
-        // A rename would replace a `.gitignore` link with a plain file, so an
-        // in-project link is written at the file it points to.
-        let link = Path::new(&root).join(".gitignore");
-        let path = std::fs::canonicalize(&link).unwrap_or(link);
+        let path = managed_git_file(s, &root, ".gitignore")?;
         if !ignored.is_empty() || gitignore::has_managed_block(&path) {
             s.log.info("Updating .gitignore");
             gitignore::update(&path, &ignored, &mut s.log).map_err(|e| io(s, e))?;
+            s.log.blank();
+        }
+        if managed_git_files(run, &root).contains(&GITATTRIBUTES) {
+            let merged: Vec<String> = run.memory.iter().map(|m| m.gitattributes()).collect();
+            let path = managed_git_file(s, &root, GITATTRIBUTES)?;
+            s.log.info("Updating .gitattributes");
+            gitignore::update_block(&path, GITATTRIBUTES, &merged, &mut s.log)
+                .map_err(|e| io(s, e))?;
             s.log.blank();
         }
     }

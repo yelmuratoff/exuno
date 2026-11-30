@@ -22,6 +22,124 @@ file_path=$(printf '%s' "$payload" \
 [ -n "$file_path" ] || exit 0
 
 project_dir="${CLAUDE_PROJECT_DIR:-$PWD}"
+
+# With project memory on, a project note belongs in the committed store, not
+# in Claude Code's own memory of this project (<config>/projects/<slug>/memory/),
+# which no other agent or machine reads. Personal notes still go there.
+config=
+explicit_config="${EXUNO_CONFIG_PATH:-${AGENTSYNC_CONFIG_PATH:-}}"
+if [ -n "$explicit_config" ]; then
+    case "$explicit_config" in
+        /*) config=$explicit_config ;;
+        *) config="$project_dir/$explicit_config" ;;
+    esac
+else
+    for name in .ai/exuno.yaml .ai/agent_sync.yaml agent_sync.yaml; do
+        if [ -f "$project_dir/$name" ]; then
+            config="$project_dir/$name"
+            break
+        fi
+    done
+fi
+
+# memory_setting KEY: the value of KEY in the config's top-level memory:
+# block, a list flattened to space-separated words.
+memory_setting() {
+    [ -f "$config" ] || return 0
+    awk -v key="$1" '
+        function clean(v) {
+            sub(/[[:space:]]+#.*$/, "", v)
+            gsub(/[",]/, " ", v); gsub(/\[/, " ", v); gsub(/\]/, " ", v); gsub("\047", " ", v)
+            sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+            return v
+        }
+        /^[[:space:]]*(#|$)/ { next }
+        /^[^[:space:]]/ { if (listing) exit; in_memory = ($1 == "memory:"); next }
+        !in_memory { next }
+        listing {
+            if ($0 ~ /^[[:space:]]+-/) {
+                sub(/^[[:space:]]+-[[:space:]]*/, ""); sub(/[[:space:]]+#.*$/, "")
+                value = value " " $0
+                next
+            }
+            exit
+        }
+        $1 == key ":" {
+            sub(/^[[:space:]]*[^:]*:[[:space:]]*/, "")
+            if ($0 == "" || $0 ~ /^#/) { listing = 1; next }
+            value = $0
+            exit
+        }
+        END { print clean(value) }
+    ' "$config"
+}
+
+# project_slug: Claude Code's name for this project's store, from the
+# repository's main worktree (https://code.claude.com/docs/en/memory).
+project_slug() {
+    repo_dir=$project_dir
+    common_dir=$(git -C "$project_dir" rev-parse --git-common-dir 2>/dev/null) || common_dir=
+    case "$common_dir" in
+        '' | /*) ;;
+        *) common_dir="$project_dir/$common_dir" ;;
+    esac
+    if [ -n "$common_dir" ] && [ "$(basename "$common_dir")" = ".git" ]; then
+        repo_dir=$(dirname "$common_dir")
+    elif [ -n "$common_dir" ]; then
+        repo_dir=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) || repo_dir=$project_dir
+    fi
+    canonical_dir=$(cd "$repo_dir" 2>/dev/null && pwd -P) || canonical_dir=$repo_dir
+    printf '%s' "$canonical_dir" | sed 's/[^A-Za-z0-9]/-/g'
+}
+
+slug=
+case "$file_path" in
+    */projects/*/memory/*.md) slug=$(project_slug) ;;
+esac
+case "$file_path" in
+    */projects/"$slug"/memory/*.md)
+        if [ "$(memory_setting enabled)" = "true" ]; then
+            note_type=$(printf '%s' "$payload" | awk '
+                {
+                    n = split($0, parts, /\\n/)
+                    for (i = 1; i <= n; i++) {
+                        if (!inside) { if (parts[i] ~ /(^|")---$/) inside = 1; continue }
+                        if (parts[i] == "---") exit
+                        if (parts[i] ~ /^[[:space:]]*type:/) { found = parts[i]; exit }
+                    }
+                }
+                END { sub(/^[[:space:]]*type:[[:space:]]*/, "", found); sub(/[^A-Za-z0-9_-].*$/, "", found); print found }')
+            if [ -z "$note_type" ] && [ -f "$file_path" ]; then
+                note_type=$(awk '
+                    NR == 1 { if ($0 != "---") exit; next }
+                    $0 == "---" { exit }
+                    /^[[:space:]]*type:/ { sub(/^[[:space:]]*type:[[:space:]]*/, ""); sub(/[^A-Za-z0-9_-].*$/, ""); print; exit }
+                ' "$file_path")
+            fi
+            types=$(memory_setting types)
+            [ -n "$types" ] || types="project reference"
+            store=$(memory_setting dir)
+            store=${store%/}
+            [ -n "$store" ] || store=".ai/memory"
+            index=$(memory_setting index)
+            [ -n "$index" ] || index="MEMORY.md"
+            for accepted in $types; do
+                [ "$accepted" = "$note_type" ] || continue
+                cat >&2 <<EOF
+$file_path is Claude Code's own memory of this project, which no other agent,
+teammate, or machine reads.
+
+This project keeps '$note_type' notes in $store/, committed with the code:
+  - write the note to $store/<name>.md with the same frontmatter
+  - add its line to $store/$index
+Personal notes (types other than: $types) can stay in Claude Code's memory.
+EOF
+                exit 2
+            done
+        fi
+        ;;
+esac
+
 manifest="$project_dir/.ai/.sync-manifest"
 [ -f "$manifest" ] || exit 0
 

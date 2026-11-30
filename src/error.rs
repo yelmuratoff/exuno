@@ -23,6 +23,9 @@ pub enum Error {
         path: String,
         reason: String,
     },
+    /// A project config value the engine refuses, worded for the user.
+    #[error("{0}")]
+    Config(String),
 }
 
 impl Error {

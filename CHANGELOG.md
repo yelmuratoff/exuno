@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Project memory:** `memory.enabled: true` in `exuno.yaml` gives agents one committed store for project notes, `.ai/memory/`. Sync adds a Project Memory section to every tool's agents file that sends project facts there and keeps personal notes in the tool's own memory, and `CLAUDE.md` imports the store's index. `exuno init` turns it on for new projects; existing projects change only when they add the key.
+- **No conflicts on the memory index:** sync marks the store's `MEMORY.md` `merge=union` in a managed `.gitattributes` block, so two branches that each add a note merge cleanly.
+- **`exuno memory adopt`:** copies this project's notes of an accepted type from each tool's own store into `.ai/memory/`, with their index lines, and lists the copies to delete. `memory list`, `check`, `review` and `doctor` read the store as the `project` row.
+- **Claude guard:** refuses a project note written to Claude Code's own memory of this project and names the store path instead (macOS and Linux).
+
+### Changed
+
+- **`exuno memory check`:** also reports an index line listed twice.
+- **`adopt` of an agents file:** leaves the generated Project Memory section out of `.ai/src/AGENTS.md`, and refuses while an old copy of it remains.
+
 ## 0.49.1
 
 ### Fixed

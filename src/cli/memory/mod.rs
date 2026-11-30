@@ -3,19 +3,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::config::catalog;
 use crate::config::tool::Tool;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
-use crate::paths::DiskText;
+use crate::paths::{DiskText, Paths};
 use crate::project::Project;
 
 use super::put;
 use super::skills::cell;
 
+mod adopt;
 mod content;
 mod similar;
 mod store;
@@ -30,12 +31,14 @@ pub const HELP: Help = Help {
         "memory check [--all] [--stale-days <n>] [--json]",
         "memory review [--all] [--stale-days <n>]",
         "memory promote <note> --rule <name> [--dry-run]",
+        "memory adopt [--dry-run]",
     ],
     description: &[
         "Reads the memory stores each tool's memory: block declares: the\nshipped tools and any .ai/src/tools/<tool>.yaml, profile variants in\ntheir config homes included. Without --all, only this project's store\nand the stores every project shares. list, check, and review change no\nfile.",
         "check reports an index over the tool's size limit, notes the index\ndoes not list, index links to missing notes, a type outside the\ntool's list, paths under your home that no longer exist, lines\nshaped like a credential, a note that copies another,\nand a note that copies a file in .ai/src/. With --all it also reports\na note name several projects share. --stale-days adds notes last\nmodified more than <n> days ago. It exits 1 when it finds anything.",
         "review prints the memory-review skill's reviewer brief followed by\nthe stores, the check findings, and the notes, for an agent to judge\nwhat the notes mean: contradictions, stale facts, retold duplicates,\nand lessons to promote.",
         "promote writes .ai/src/rules/<name>.md from a note's body and leaves\nthe note alone; exuno writes only inside the project. --dry-run\nprints the rule instead.",
+        "adopt copies this project's notes whose type memory.types accepts\nfrom each tool's store into the project store (memory: in exuno.yaml,\n.ai/memory/ by default), with their index lines. The tools' copies stay;\ndelete them once the store is committed. --dry-run prints the plan.",
     ],
     sections: &[Section {
         title: "OPTIONS",
@@ -47,7 +50,10 @@ pub const HELP: Help = Help {
             ),
             ("--json", "list, check: print one JSON value on stdout"),
             ("--rule <name>", "promote: the rule file to create"),
-            ("--dry-run", "promote: print the rule, write nothing"),
+            (
+                "--dry-run",
+                "promote, adopt: show what would change, write nothing",
+            ),
             ("-h, --help", "Show this help"),
         ],
     }],
@@ -57,6 +63,7 @@ pub const HELP: Help = Help {
         "memory check --all --stale-days 90",
         "memory review --all",
         "memory promote ~/.claude/projects/-repo/memory/release.md --rule release",
+        "memory adopt --dry-run",
     ],
 };
 
@@ -73,6 +80,7 @@ enum Action {
     Check,
     Review,
     Promote { note: String, rule: String },
+    Adopt,
 }
 
 struct Args {
@@ -121,9 +129,14 @@ pub fn run(
             ),
             None => "run it from the folder that holds .ai/".to_string(),
         };
-        if promoting {
+        let into = match parsed.action {
+            Action::Promote { .. } => Some("a rule"),
+            Action::Adopt => Some("notes"),
+            _ => None,
+        };
+        if let Some(what) = into {
             let text = format!(
-                "{}: no exuno project here to write a rule into\n  • {hint}\n",
+                "{}: no exuno project here to write {what} into\n  • {hint}\n",
                 style.red("Error")
             );
             put(err, text.as_bytes())?;
@@ -152,6 +165,14 @@ pub fn run(
                 dry_run: parsed.dry_run,
             };
             promote(&found, &request, &context, style, out, err)
+        }
+        Action::Adopt => {
+            let request = adopt::Request {
+                root: Path::new(root),
+                home: env.home.as_deref(),
+                dry_run: parsed.dry_run,
+            };
+            adopt::run(&found, &request, style, out, err)
         }
     }
 }
@@ -264,10 +285,12 @@ fn promote(
     Ok(0)
 }
 
-/// How much memory this project has and how many `check` findings it holds.
+/// How much memory this project has, how many `check` findings it holds, and
+/// how many notes `adopt` would copy into the project store.
 pub struct Summary {
     pub notes: usize,
     pub issues: usize,
+    pub adoptable: usize,
 }
 
 /// `check` for the project at `root` alone, counted, for `doctor`.
@@ -279,9 +302,14 @@ pub fn summary(root: &str, env: &Env) -> Result<Summary, Error> {
         home: env.home.as_deref().map(Path::new),
     };
     let shown = |path: &Path| shown(path, env.home.as_deref());
+    let adoptable = match Project::configured(root)?.memory() {
+        Ok(Some(settings)) => adopt::copies(&adopt::plan(&found, &settings)),
+        _ => 0,
+    };
     Ok(Summary {
         notes: found.stores.iter().map(|(_, _, notes)| notes.len()).sum(),
         issues: issues(&found, &context, &shown).len(),
+        adoptable,
     })
 }
 
@@ -299,6 +327,17 @@ fn find(root: &str, env: &Env, all: bool, err: &mut dyn Write) -> Result<Found, 
     let profile_homes: Vec<_> = specs.iter().filter_map(Spec::profile_home).collect();
     for spec in &mut specs {
         spec.leave_profile_homes(&profile_homes);
+    }
+    match project.memory() {
+        Ok(None) => {}
+        Ok(Some(settings)) => match settings.store_dir(&Paths::on_disk(root)) {
+            Ok(dir) => {
+                specs.push(Spec::project_store(&settings, PathBuf::from(dir)));
+            }
+            Err(message) => put(err, format!("Warning: {message}\n").as_bytes())?,
+        },
+        Err(Error::Config(message)) => put(err, format!("Warning: {message}\n").as_bytes())?,
+        Err(other) => return Err(other),
     }
     let mut stores = Vec::new();
     let mut read_by: BTreeMap<std::path::PathBuf, &str> = BTreeMap::new();
@@ -635,7 +674,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             ),
             None => return Err("memory promote requires a note path".to_string()),
         },
-        _ => return Err("expected memory list|check|review|promote".to_string()),
+        Some("adopt") => (Action::Adopt, &args[1..]),
+        _ => return Err("expected memory list|check|review|promote|adopt".to_string()),
     };
     let mut parsed = Args {
         action,
@@ -645,10 +685,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dry_run: false,
     };
     let promoting = matches!(parsed.action, Action::Promote { .. });
+    let adopting = matches!(parsed.action, Action::Adopt);
     let mut options = rest.iter();
     while let Some(option) = options.next() {
         match option.as_str() {
-            "--all" if !promoting => parsed.all = true,
+            "--all" if !promoting && !adopting => parsed.all = true,
             "--json" if matches!(parsed.action, Action::List | Action::Check) => parsed.json = true,
             "--stale-days" if matches!(parsed.action, Action::Check | Action::Review) => {
                 let days = options.next().and_then(|value| value.parse::<i64>().ok());
@@ -665,7 +706,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     *rule = name.clone();
                 }
             }
-            "--dry-run" if promoting => parsed.dry_run = true,
+            "--dry-run" if promoting || adopting => parsed.dry_run = true,
             _ => return Err(format!("unknown option: {option}")),
         }
     }

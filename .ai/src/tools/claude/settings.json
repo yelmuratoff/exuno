@@ -33,7 +33,6 @@
          "Edit"
       ],
       "ask": [
-         "Bash(git push *)",
          "Bash(git reset --hard *)",
          "Bash(git rebase *)",
          "Bash(./install.sh *)"

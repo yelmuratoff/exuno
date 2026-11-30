@@ -1,0 +1,730 @@
+//! The project memory store `memory:` in `exuno.yaml` turns on: the section
+//! and import `sync` writes into agents files, `.gitattributes`, `adopt`
+//! keeping the section out of the source, the store as `exuno memory` and
+//! `doctor` read it, and `exuno memory adopt` copying notes into it.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{MEMORY_ON as INIT_BLOCK, Project};
+use predicates::prelude::*;
+
+/// A project as `init` leaves it, which turns memory on.
+fn memory_project(tools: &[&str]) -> Project {
+    let project = Project::seeded(&[]);
+    if !tools.is_empty() {
+        project.enable_tools(tools);
+    }
+    assert!(project.read(".ai/exuno.yaml").contains(INIT_BLOCK));
+    project
+}
+
+/// `memory_project` with the `memory:` block `init` wrote replaced by `block`.
+fn configured(tools: &[&str], block: &str) -> Project {
+    let project = memory_project(tools);
+    let config = project.read(".ai/exuno.yaml").replace(INIT_BLOCK, block);
+    project.write(".ai/exuno.yaml", &config);
+    project
+}
+
+const OFF: &str = "memory:\n  enabled: false\n";
+
+/// A home directory with nothing of the developer's in it.
+fn home(project: &Project) -> PathBuf {
+    let home = project.join(".test-home");
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+/// Where Claude Code keeps its memory of `project` under `home`.
+fn claude_store(project: &Project, home: &Path) -> PathBuf {
+    let slug: String = common::canonical_engine_path(project.path())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    home.join(".claude/projects").join(slug).join("memory")
+}
+
+fn note(kind: &str, description: &str) -> String {
+    format!("---\nname: n\ndescription: {description}\nmetadata:\n  type: {kind}\n---\n\nBody\n")
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn sync_points_every_agents_file_at_the_store_and_claude_imports_its_index() {
+    let project = memory_project(&["claude", "codex"]);
+    project.exuno().arg("sync").assert().success();
+
+    let claude = project.read("CLAUDE.md");
+    assert!(claude.contains("\n## Project Memory\n"), "{claude}");
+    assert!(claude.contains("`.ai/memory/MEMORY.md`"), "{claude}");
+    assert!(claude.ends_with("\n\n@.ai/memory/MEMORY.md\n"), "{claude}");
+
+    let agents = project.read("AGENTS.md");
+    assert!(agents.contains("\n## Project Memory\n"), "{agents}");
+    assert!(!agents.contains("@.ai/memory"), "{agents}");
+
+    project.exuno().arg("check").assert().success();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read("CLAUDE.md"), claude);
+}
+
+/// `git` in the project with the harness's identity and no global config.
+fn git_ok(project: &Project, args: &[&str]) -> bool {
+    let absent = std::env::temp_dir().join("agentsync-tests-absent-gitconfig");
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(project.path())
+        .env("GIT_CONFIG_GLOBAL", &absent)
+        .env("GIT_CONFIG_SYSTEM", &absent)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn sync_marks_the_index_for_union_merges_so_parallel_notes_never_conflict() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    assert!(
+        project
+            .read(".gitattributes")
+            .contains("\n.ai/memory/MEMORY.md merge=union\n")
+    );
+
+    project.write(".ai/memory/MEMORY.md", "# Index\n");
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "base"]);
+    project.git(&["checkout", "-qb", "other"]);
+    project.append(".ai/memory/MEMORY.md", "- [B](b.md)\n");
+    project.git(&["commit", "-qam", "b"]);
+    project.git(&["checkout", "-q", "-"]);
+    project.append(".ai/memory/MEMORY.md", "- [A](a.md)\n");
+    project.git(&["commit", "-qam", "a"]);
+
+    assert!(git_ok(&project, &["merge", "-q", "--no-edit", "other"]));
+    let index = project.read(".ai/memory/MEMORY.md");
+    assert!(
+        index.contains("- [A](a.md)\n") && index.contains("- [B](b.md)\n"),
+        "{index}"
+    );
+}
+
+#[test]
+fn turning_memory_off_empties_the_gitattributes_block() {
+    let project = memory_project(&["claude"]);
+    project.write(".gitattributes", "*.png binary\n");
+    project.exuno().arg("sync").assert().success();
+    let config = project.read(".ai/exuno.yaml").replace(INIT_BLOCK, OFF);
+    project.write(".ai/exuno.yaml", &config);
+    project.exuno().arg("sync").assert().success();
+    let attributes = project.read(".gitattributes");
+    assert!(attributes.starts_with("*.png binary\n"), "{attributes}");
+    assert!(!attributes.contains("merge=union"), "{attributes}");
+}
+
+#[test]
+fn gitignore_update_false_leaves_gitattributes_alone() {
+    let project = memory_project(&["claude"]);
+    let config = project.read(".ai/exuno.yaml").replace(
+        "gitignore:\n  update: true\n",
+        "gitignore:\n  update: false\n",
+    );
+    project.write(".ai/exuno.yaml", &config);
+    project.exuno().arg("sync").assert().success();
+    assert!(!project.exists(".gitattributes"));
+}
+
+#[test]
+fn outputs_carry_no_memory_section_while_the_config_turns_it_off() {
+    let project = configured(&["claude"], OFF);
+    project.exuno().arg("sync").assert().success();
+    assert!(!project.read("CLAUDE.md").contains("Project Memory"));
+}
+
+#[test]
+fn a_tool_that_switches_memory_off_gets_no_section() {
+    let project = memory_project(&["claude", "codex"]);
+    project.write(
+        ".ai/src/tools/codex.yaml",
+        "targets:\n  memory:\n    enabled: false\n",
+    );
+    project.exuno().arg("sync").assert().success();
+    assert!(!project.read("AGENTS.md").contains("Project Memory"));
+    assert!(project.read("CLAUDE.md").contains("Project Memory"));
+}
+
+#[test]
+fn a_configured_store_and_types_reach_the_section() {
+    let project = configured(
+        &["claude"],
+        "memory:\n  enabled: true\n  dir: docs/agent-memory\n  types: [project]\n",
+    );
+    project.exuno().arg("sync").assert().success();
+    let claude = project.read("CLAUDE.md");
+    assert!(claude.contains("`type` (project)"), "{claude}");
+    assert!(
+        claude.ends_with("\n@docs/agent-memory/MEMORY.md\n"),
+        "{claude}"
+    );
+}
+
+#[test]
+fn a_store_outside_the_project_stops_sync() {
+    let project = configured(&["claude"], "memory:\n  enabled: true\n  dir: ../shared\n");
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "no ., .. or .git part): ../shared",
+        ));
+}
+
+#[test]
+fn adopting_claude_md_leaves_the_generated_memory_section_behind() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    let edited = project
+        .read("CLAUDE.md")
+        .replacen("\n", "\n\nAlways run the linter.\n", 1);
+    project.write("CLAUDE.md", &edited);
+
+    project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .success();
+
+    let source = project.read(".ai/src/AGENTS.md");
+    assert!(source.contains("Always run the linter."), "{source}");
+    assert!(!source.contains("Project Memory"), "{source}");
+    assert!(!source.contains("@.ai/memory"), "{source}");
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn adopting_an_edit_after_the_section_keeps_the_edit_and_drops_the_section() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.append("CLAUDE.md", "Always run the linter.\n");
+
+    project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .success();
+
+    let source = project.read(".ai/src/AGENTS.md");
+    assert!(source.ends_with("\nAlways run the linter.\n"), "{source}");
+    assert!(!source.contains("Project Memory"), "{source}");
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project
+            .read("CLAUDE.md")
+            .matches("## Project Memory")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn adopt_refuses_a_claude_md_whose_memory_section_was_edited() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    let edited = project
+        .read("CLAUDE.md")
+        .replace("absolute dates", "any dates");
+    project.write("CLAUDE.md", &edited);
+
+    let output = project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains("CLAUDE.md still holds a Project Memory section from an earlier sync"),
+        "{said}"
+    );
+    assert!(!project.read(".ai/src/AGENTS.md").contains("Project Memory"));
+}
+
+#[test]
+fn adopt_refuses_the_old_section_after_memory_is_turned_off() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    let config = project.read(".ai/exuno.yaml").replace(INIT_BLOCK, OFF);
+    project.write(".ai/exuno.yaml", &config);
+    project.append("CLAUDE.md", "Always run the linter.\n");
+
+    project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .failure();
+    assert!(!project.read(".ai/src/AGENTS.md").contains("Project Memory"));
+}
+
+#[test]
+fn init_adopts_a_hand_written_agents_file_with_its_own_memory_heading() {
+    let project = Project::empty();
+    project.write(
+        "CLAUDE.md",
+        "# Team rules\n\n## Project Memory\n\nOur notes live in docs/notes.md.\n",
+    );
+    project
+        .exuno()
+        .args(["init", "--tools", "claude", "--yes"])
+        .assert()
+        .success();
+    let source = project.read(".ai/src/AGENTS.md");
+    assert!(
+        source.contains("## Project Memory\n\nOur notes live in docs/notes.md.\n"),
+        "{source}"
+    );
+}
+
+#[test]
+fn tools_sharing_agents_md_leave_one_section_in_it() {
+    let project = memory_project(&["cursor", "codex", "opencode"]);
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project
+            .read("AGENTS.md")
+            .matches("## Project Memory")
+            .count(),
+        1
+    );
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn tools_sharing_agents_md_must_agree_on_memory() {
+    let project = memory_project(&["cursor", "codex"]);
+    project.write(
+        ".ai/src/tools/codex.yaml",
+        "targets:\n  memory:\n    enabled: false\n",
+    );
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "but their targets.memory differ; give both the same targets.memory.enabled and import",
+        ));
+}
+
+#[test]
+fn zed_gets_the_section_in_its_merged_rules_file() {
+    let project = memory_project(&["zed"]);
+    project.exuno().arg("sync").assert().success();
+    assert!(project.read(".rules").contains("\n## Project Memory\n"));
+}
+
+#[test]
+fn a_profile_agents_file_imports_the_index_relative_to_its_config_home() {
+    let project = memory_project(&["claude"]);
+    project
+        .exuno()
+        .args(["profile", "add", "hub", "--tools", "claude"])
+        .assert()
+        .success();
+    project
+        .exuno()
+        .args(["sync", "--profile", "hub"])
+        .assert()
+        .success();
+    let hub = project.read(".claude-hub/CLAUDE.md");
+    assert!(hub.ends_with("\n@../.ai/memory/MEMORY.md\n"), "{hub}");
+}
+
+#[test]
+fn a_dry_run_names_the_memory_step_and_writes_nothing() {
+    let project = memory_project(&["claude"]);
+    project
+        .exuno()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Would point CLAUDE.md at .ai/memory/MEMORY.md (dry-run)",
+        ));
+    assert!(!project.exists("CLAUDE.md"));
+    assert!(!project.exists(".gitattributes"));
+}
+
+#[test]
+fn rollback_takes_back_the_gitattributes_block() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    assert!(project.exists(".gitattributes"));
+    project
+        .exuno()
+        .args(["rollback", "--yes"])
+        .assert()
+        .success();
+    assert!(!project.exists(".gitattributes"));
+}
+
+fn memory(project: &Project, home: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
+    project
+        .exuno()
+        .env("HOME", home)
+        .arg("memory")
+        .args(args)
+        .assert()
+}
+
+fn doctor(project: &Project, home: &Path) -> assert_cmd::assert::Assert {
+    project.exuno().env("HOME", home).arg("doctor").assert()
+}
+
+fn stdout(assert: assert_cmd::assert::Assert) -> String {
+    String::from_utf8(assert.get_output().stdout.clone()).unwrap()
+}
+
+#[test]
+fn memory_list_shows_the_project_store_beside_the_tools() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.write(".ai/memory/MEMORY.md", "- [Plan](plan.md) — the plan\n");
+    let listed = stdout(memory(&project, &home, &["list"]).success());
+    let row = listed
+        .lines()
+        .find(|line| line.ends_with("/.ai/memory/plan.md"))
+        .unwrap_or_else(|| panic!("no project store row in\n{listed}"));
+    assert!(row.starts_with("project\t\tn\tproject\t"), "{row}");
+}
+
+#[test]
+fn memory_check_holds_the_project_store_to_its_types_and_index() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(".ai/memory/taste.md", &note("feedback", "likes tabs"));
+    project.write(".ai/memory/loose.md", &note("project", "loose"));
+    let mut index = "- [Taste](taste.md)\n- [Gone](gone.md)\n- [Taste](taste.md)\n".to_string();
+    index.push_str(&"- filler\n".repeat(200));
+    project.write(".ai/memory/MEMORY.md", &index);
+
+    let report = stdout(memory(&project, &home, &["check"]).code(1));
+    assert!(!report.contains("lines load"), "{report}");
+    for expected in [
+        "MEMORY.md: links to gone.md, which does not exist",
+        "MEMORY.md: lists taste.md more than once; keep one line",
+        "loose.md: not listed in MEMORY.md",
+        "taste.md: type 'feedback' is not one of project, reference",
+    ] {
+        assert!(
+            report.contains(expected),
+            "missing {expected:?} in\n{report}"
+        );
+    }
+}
+
+#[test]
+fn doctor_counts_the_project_store_in_the_memory_section() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.write(".ai/memory/MEMORY.md", "- [Plan](plan.md) — the plan\n");
+    doctor(&project, &home).stdout(predicate::str::contains(
+        "Agent memory: 1 note, nothing to fix",
+    ));
+}
+
+#[test]
+fn doctor_points_at_project_notes_left_in_claude_memory() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+    write(&store.join("taste.md"), &note("user", "likes tabs"));
+    doctor(&project, &home).stdout(predicate::str::contains(
+        "1 project note in a tool's own memory can go to the project store — run exuno memory adopt",
+    ));
+}
+
+#[test]
+fn doctor_fails_on_a_store_outside_the_project_and_finishes_the_report() {
+    let project = configured(&["claude"], "memory:\n  enabled: true\n  dir: ../away\n");
+    let home = home(&project);
+    doctor(&project, &home)
+        .code(2)
+        .stdout(predicate::str::contains("no ., .. or .git part): ../away"))
+        .stdout(predicate::str::contains("Cross-project"));
+}
+
+#[test]
+fn memory_adopt_copies_project_notes_and_leaves_every_tool_copy() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+    write(&store.join("taste.md"), &note("feedback", "likes tabs"));
+    write(
+        &store.join("MEMORY.md"),
+        "# Memory Index\n\n- [Plan](plan.md) — the plan\n- [Taste](taste.md) — likes tabs\n",
+    );
+    project.write(".ai/memory/MEMORY.md", "# Project memory\n");
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    for expected in [
+        "plan.md → .ai/memory/plan.md",
+        "taste.md is 'feedback' — stays with claude",
+        "Copied 1 note into .ai/memory/; commit it so every agent reads it",
+        "delete them and\ntheir lines in the tool's own index",
+        "MEMORY.md gains:\n    - [Plan](plan.md) — the plan\n",
+    ] {
+        assert!(said.contains(expected), "missing {expected:?} in\n{said}");
+    }
+    assert_eq!(
+        project.read(".ai/memory/plan.md"),
+        note("project", "the plan")
+    );
+    assert_eq!(
+        project.read(".ai/memory/MEMORY.md"),
+        "# Project memory\n- [Plan](plan.md) — the plan\n"
+    );
+    assert!(store.join("plan.md").exists() && store.join("taste.md").exists());
+
+    let again = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(
+        again.contains("plan.md is already in .ai/memory/"),
+        "{again}"
+    );
+    assert!(again.contains("No project notes to adopt."), "{again}");
+}
+
+#[test]
+fn memory_adopt_takes_the_same_note_from_two_stores_once() {
+    let project = memory_project(&["claude"]);
+    project
+        .exuno()
+        .args(["profile", "add", "hub", "--tools", "claude"])
+        .assert()
+        .success();
+    let home = home(&project);
+    let personal = claude_store(&project, &home);
+    let hub = project
+        .join(".claude-hub/projects")
+        .join(personal.parent().unwrap().file_name().unwrap())
+        .join("memory");
+    write(&personal.join("plan.md"), &note("project", "the plan"));
+    write(&hub.join("plan.md"), &note("project", "the plan"));
+    write(&hub.join("links.md"), &note("reference", "links"));
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(said.contains("Copied 2 notes into .ai/memory/"), "{said}");
+    let index = project.read(".ai/memory/MEMORY.md");
+    assert_eq!(index.matches("(plan.md)").count(), 1, "{index}");
+    assert_eq!(index.matches("(links.md)").count(), 1, "{index}");
+}
+
+#[test]
+fn memory_adopt_indexes_a_held_note_once() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+    write(&store.join("other.md"), &note("project", "other"));
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.write(".ai/memory/other.md", &note("project", "other"));
+    project.write(
+        ".ai/memory/MEMORY.md",
+        "- [Other](other.md) — from a teammate\n",
+    );
+
+    memory(&project, &home, &["adopt"]).success();
+    assert_eq!(
+        project.read(".ai/memory/MEMORY.md"),
+        "- [Other](other.md) — from a teammate\n- [n](plan.md) — the plan\n"
+    );
+}
+
+#[test]
+fn memory_adopt_keeps_both_copies_when_they_differ() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the new plan"));
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.write(".ai/memory/MEMORY.md", "- [Plan](plan.md)\n");
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(
+        said.contains("plan.md differs from .ai/memory/plan.md"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Nothing copied; the notes marked ! need you first."),
+        "{said}"
+    );
+    assert_eq!(
+        project.read(".ai/memory/plan.md"),
+        note("project", "the plan")
+    );
+}
+
+#[test]
+fn memory_adopt_dry_run_writes_nothing() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+
+    memory(&project, &home, &["adopt", "--dry-run"])
+        .success()
+        .stdout(predicate::str::contains("Dry-run — nothing written."));
+    assert!(!project.exists(".ai/memory"));
+}
+
+#[test]
+fn memory_adopt_needs_memory_enabled() {
+    let project = configured(&[], OFF);
+    let home = home(&project);
+    memory(&project, &home, &["adopt"])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "project memory is off; set memory.enabled: true in exuno.yaml",
+        ));
+}
+
+// Creating a directory symlink on Windows needs Developer Mode or admin rights.
+#[cfg(unix)]
+#[test]
+fn a_store_symlinked_out_of_the_project_is_not_read_or_written() {
+    let project = memory_project(&["claude"]);
+    let away = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(away.path(), project.join(".ai/memory")).unwrap();
+    let home = home(&project);
+    memory(&project, &home, &["adopt"])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "Warning: memory.dir resolves outside the project: .ai/memory",
+        ));
+}
+
+// A symlink pointing outside the project needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn memory_off_leaves_a_symlinked_gitattributes_alone() {
+    let project = configured(&["claude"], OFF);
+    let away = tempfile::tempdir().unwrap();
+    std::fs::write(away.path().join("attrs"), "*.png binary\n").unwrap();
+    std::os::unix::fs::symlink(away.path().join("attrs"), project.join(".gitattributes")).unwrap();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        std::fs::read_to_string(away.path().join("attrs")).unwrap(),
+        "*.png binary\n"
+    );
+}
+
+#[test]
+fn a_missing_agents_source_does_not_stack_sections() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  agents:\n    source: \".ai/src/GONE.md\"\n",
+    );
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project
+            .read("CLAUDE.md")
+            .matches("## Project Memory")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn adopting_an_unedited_claude_md_finds_nothing_to_adopt() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing to adopt"));
+}
+
+#[test]
+fn memory_adopt_skips_stores_every_project_shares() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    write(
+        &home.join(".codex/memories/stray.md"),
+        &note("project", "from somewhere else"),
+    );
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(!said.contains("stray.md"), "{said}");
+    assert!(!project.exists(".ai/memory/stray.md"));
+    assert!(project.exists(".ai/memory/plan.md"));
+}
+
+#[test]
+fn memory_adopt_withholds_a_note_with_a_credential() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    let secret = "---\nname: n\ndescription: d\ntype: project\n---\n\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    write(&store.join("deploy.md"), secret);
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(
+        said.contains("deploy.md line 7 looks like a credential"),
+        "{said}"
+    );
+    assert!(!project.exists(".ai/memory/deploy.md"));
+}
+
+#[test]
+fn memory_adopt_adds_a_line_linking_two_notes_once() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("a.md"), &note("project", "a"));
+    write(&store.join("b.md"), &note("project", "b"));
+    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
+
+    memory(&project, &home, &["adopt"]).success();
+    assert_eq!(
+        project.read(".ai/memory/MEMORY.md"),
+        "- [A](a.md) and [B](b.md)\n"
+    );
+}
+
+#[test]
+fn memory_adopt_builds_a_line_when_the_tool_line_links_a_note_that_stays() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("a.md"), &note("project", "a"));
+    write(&store.join("b.md"), &note("feedback", "b"));
+    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
+
+    memory(&project, &home, &["adopt"]).success();
+    assert_eq!(project.read(".ai/memory/MEMORY.md"), "- [n](a.md) — a\n");
+}

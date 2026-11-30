@@ -2027,6 +2027,7 @@ fn a_first_sync_without_a_manifest_still_writes_over_existing_files() {
     assert!(!project.exists(".ai/.sync-manifest"));
     project.write("CLAUDE.md", "mine\n");
     project.enable_tools(&["claude"]);
+    project.turn_memory_off();
     project.exuno().arg("sync").assert().success();
     assert_eq!(project.read("CLAUDE.md"), project.read(".ai/src/AGENTS.md"));
 }

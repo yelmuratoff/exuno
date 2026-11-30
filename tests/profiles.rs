@@ -485,6 +485,7 @@ fn a_variant_inherits_a_base_project_override() {
 #[test]
 fn a_variant_never_inherits_dest_source_or_post_sync_from_the_base_override() {
     let project = seeded();
+    project.turn_memory_off();
     project.write(".ai/src/OTHER.md", "# Other\n");
     project.write(
         ".ai/src/tools/claude.yaml",

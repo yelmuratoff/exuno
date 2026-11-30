@@ -292,6 +292,11 @@ defaults:
 post_sync:
   skip: false
 
+# Project memory: notes agents keep between sessions go to .ai/memory/,
+# committed with the code; every tool's agents file points there.
+memory:
+  enabled: true
+
 # Where generated tool files live.
 #   committed — outputs and .ai/.sync-manifest are committed; teammates get
 #               them from `git pull` and CI runs `exuno check`.
@@ -299,7 +304,7 @@ post_sync:
 #               `exuno sync` (see `exuno setup-hooks`).
 outputs: {outputs}
 
-# .gitignore management (false leaves the managed block untouched).
+# .gitignore and .gitattributes management (false leaves their managed blocks untouched).
 gitignore:
   update: true
 ",

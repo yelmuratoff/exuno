@@ -28,6 +28,7 @@ src/config/                    → what a project and the engine declare:
   snapshot.rs / template_manifest.rs / format_rev.rs  update diffs and the conflict queue, template content hashes, the project format revision.
   edit_paths.rs                                    where payload overrides are edited.
   mcp_catalog.rs                                   bounded, read-only MCP catalog manifests.
+  memory.rs                                        the project memory store and the section sync adds to agents files.
   skill_metadata.rs / skill_cards.rs / skill_source.rs  `SKILL.md` frontmatter, the skill-card TSV, the pinned Git blob behind a card.
   command_surfaces.rs                              what a source has a tool run: MCP commands, hooks, skill scripts.
 src/engine/                    → the render:

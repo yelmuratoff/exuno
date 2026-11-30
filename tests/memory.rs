@@ -245,7 +245,7 @@ fn memory_refuses_an_unknown_action() {
     memory(&project, &[])
         .assert()
         .code(1)
-        .stderr("Error: expected memory list|check|review|promote\n");
+        .stderr("Error: expected memory list|check|review|promote|adopt\n");
     for (args, message) in [
         (
             &["list", "--stale-days", "3"][..],

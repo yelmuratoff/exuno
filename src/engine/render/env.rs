@@ -53,6 +53,7 @@ pub struct Run {
     pub outputs: &'static str,
     pub version_pin: version::Mode,
     pub retention: backup::Retention,
+    pub memory: Option<crate::config::memory::Settings>,
     pub(super) skip_post_sync: bool,
     pub(super) allow_post_sync: bool,
     pub sources: Sources,

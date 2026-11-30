@@ -105,7 +105,24 @@ impl Project {
             .assert()
             .success();
     }
+
+    /// The config `init` wrote with project memory switched off, for a case
+    /// that compares an agents file with its source byte for byte.
+    pub fn turn_memory_off(&self) {
+        let config = self.read(".ai/exuno.yaml");
+        assert!(
+            config.contains(MEMORY_ON),
+            "init no longer writes {MEMORY_ON:?}"
+        );
+        self.write(
+            ".ai/exuno.yaml",
+            &config.replace(MEMORY_ON, "memory:\n  enabled: false\n"),
+        );
+    }
 }
+
+/// The `memory:` block `exuno init` writes.
+pub const MEMORY_ON: &str = "memory:\n  enabled: true\n";
 
 /// The variables `tests/test_helper.bash` unsets, and the config paths it
 /// points at a file that does not exist.

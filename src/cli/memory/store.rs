@@ -1,14 +1,17 @@
 //! Agent memory: the stores a tool's `memory:` block declares and the notes in
 //! them. No tool is named here; every location comes from the tool YAML.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::content;
 use crate::config::tool::Tool;
-use crate::config::{skill_metadata, yaml_subset};
+use crate::config::{memory, skill_metadata, yaml_subset};
 use crate::paths::DiskText;
 
 const PROJECT: &str = "{project}";
+/// The tool column of the project's own store.
+const PROJECT_STORE: &str = "project";
 
 /// The `memory:` block of one tool, its home resolved.
 pub struct Spec {
@@ -23,6 +26,8 @@ pub struct Spec {
     pub index_max_lines: Option<usize>,
     pub index_max_bytes: Option<usize>,
     pub types: Vec<String>,
+    /// The project's own store rather than a tool's.
+    pub project_store: bool,
 }
 
 /// Where a spec looks: the process's home and variables, and the project.
@@ -62,7 +67,26 @@ impl Spec {
                 .split_whitespace()
                 .map(str::to_string)
                 .collect(),
+            project_store: false,
         })
+    }
+
+    /// The project's own store `memory:` in `exuno.yaml` declares. Its index
+    /// has no load limit: agents read it whole, through an import or a file read.
+    pub fn project_store(settings: &memory::Settings, dir: PathBuf) -> Self {
+        Self {
+            tool: PROJECT_STORE.to_string(),
+            home: dir,
+            home_from: HomeFrom::Declared,
+            declared_home: None,
+            dirs: vec![String::new()],
+            project_key: String::new(),
+            index: settings.index.clone(),
+            index_max_lines: None,
+            index_max_bytes: None,
+            types: settings.types.clone(),
+            project_store: true,
+        }
     }
 
     /// The home's own path, symlinks resolved, when it is a variant's `profile_home`.
@@ -135,7 +159,12 @@ pub fn stores(spec: &Spec, root: &Path, all: bool) -> (Vec<Store>, Vec<String>) 
     let mut warnings = Vec::new();
     for template in &spec.dirs {
         let Some((prefix, suffix)) = template.split_once(PROJECT) else {
-            push_dir(&mut stores, spec.home.join(template), "");
+            let dir = if template.is_empty() {
+                spec.home.clone()
+            } else {
+                spec.home.join(template)
+            };
+            push_dir(&mut stores, dir, "");
             continue;
         };
         let suffix = suffix.trim_start_matches('/');
@@ -304,8 +333,16 @@ pub fn findings(
             found.push((index_path.clone(), message));
         }
         let targets = links(&text);
+        let (mut seen, mut repeated) = (BTreeSet::new(), BTreeSet::new());
         for target in &targets {
-            if !store.dir.join(target).is_file() {
+            if !seen.insert(target) {
+                if repeated.insert(target) {
+                    found.push((
+                        index_path.clone(),
+                        format!("lists {target} more than once; keep one line"),
+                    ));
+                }
+            } else if !store.dir.join(target).is_file() {
                 found.push((
                     index_path.clone(),
                     format!("links to {target}, which does not exist"),
@@ -383,7 +420,7 @@ fn oversized(spec: &Spec, text: &str, bytes: usize) -> Option<String> {
 
 /// Local Markdown targets of `[text](target.md)` links, without a leading
 /// `./` or a `#fragment`.
-fn links(text: &str) -> Vec<String> {
+pub fn links(text: &str) -> Vec<String> {
     text.split("](")
         .skip(1)
         .filter_map(|rest| rest.split_once(')').map(|(target, _)| target.trim()))

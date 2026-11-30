@@ -198,7 +198,7 @@ Turn tools on with `exuno enable <tool>` and see their status with `exuno list`.
 | `refresh` | Bring new shipped templates into `.ai/src/` |
 | `dedupe` | Remove source files that duplicate a parent project's |
 | `skills list\|show\|check` | Inspect the project's skills |
-| `memory list\|check\|review\|promote` | Read and check the notes coding agents keep for themselves, or turn one into a rule |
+| `memory list\|check\|review\|promote\|adopt` | Read and check the notes coding agents keep for themselves, turn one into a rule, or copy project notes into the committed `.ai/memory/` store |
 | `mcp list\|show\|validate\|render\|use` | Work with a local catalog of MCP servers |
 | `profile add\|list\|remove` | Manage separate config homes, such as work and personal |
 | `generate [context]` (`gen`) | Print a prompt that drafts `.ai/src/` for your stack |

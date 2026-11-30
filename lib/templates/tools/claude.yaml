@@ -28,6 +28,11 @@ targets:
     source: ".ai/src/mcp/claude.json"
     dest: ".mcp.json"
 
+  # With memory.enabled in exuno.yaml, CLAUDE.md imports the project store's
+  # index, which Claude Code loads at session start.
+  memory:
+    import: "@{index}"
+
   # Blocks edits to generated files; wired up by hooks.PreToolUse in settings.
   # Not profile-scoped: settings reference it through ${CLAUDE_PROJECT_DIR}, so
   # every config home shares this one script instead of getting a dead copy.

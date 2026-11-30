@@ -1,8 +1,8 @@
 //! The per-tool passes: the personal and profile loops, `sync_tool`, its post-sync hook, and `cleanup_tool`.
 
 use super::steps::{
-    sync_commands_step, sync_manifests_step, sync_payloads_step, sync_rules_step, sync_skills_step,
-    sync_subagents_step,
+    sync_commands_step, sync_manifests_step, sync_memory_step, sync_payloads_step, sync_rules_step,
+    sync_skills_step, sync_subagents_step,
 };
 use super::tools::{self, load_tool};
 use super::{Run, Step, Stop, TARGET_KEYS, checkpoint, io};
@@ -108,7 +108,7 @@ fn order_shared_agents(s: &mut Session, slugs: &mut [String]) {
 }
 
 fn check_shared_agents_dests(s: &mut Session, run: &Run) -> Step {
-    let mut owners: BTreeMap<String, (String, String, Vec<u8>)> = BTreeMap::new();
+    let mut owners: BTreeMap<String, (String, String, Vec<u8>, Option<String>)> = BTreeMap::new();
     for slug in &run.tools {
         if !run.enabled.contains(slug)
             || run.profile_tools.contains(slug)
@@ -127,7 +127,12 @@ fn check_shared_agents_dests(s: &mut Session, run: &Run) -> Step {
             continue;
         }
         let bytes = s.ws.read(&source).map_err(|e| io(s, e))?;
-        if let Some((other_slug, other_source, other_bytes)) = owners.get(&dest) {
+        let memory = run
+            .memory
+            .as_ref()
+            .filter(|_| tool.flag("targets.memory.enabled") != Some(false))
+            .map(|_| tool.value("targets.memory.import"));
+        if let Some((other_slug, other_source, other_bytes, other_memory)) = owners.get(&dest) {
             if other_bytes != &bytes {
                 s.log.error(&format!(
                     "Agents destination {} is shared by {other_slug} ({}) and {slug} ({}), but their sources differ",
@@ -137,8 +142,15 @@ fn check_shared_agents_dests(s: &mut Session, run: &Run) -> Step {
                 ));
                 return Err(Stop(1));
             }
+            if other_memory != &memory {
+                s.log.error(&format!(
+                    "Agents destination {} is shared by {other_slug} and {slug}, but their targets.memory differ; give both the same targets.memory.enabled and import",
+                    s.display(&dest)
+                ));
+                return Err(Stop(1));
+            }
         } else {
-            owners.insert(dest, (slug.clone(), source, bytes));
+            owners.insert(dest, (slug.clone(), source, bytes, memory));
         }
     }
     Ok(())
@@ -263,6 +275,8 @@ fn sync_tool(s: &mut Session, run: &mut Run, slug: &str) -> Step {
     }
     checkpoint(s)?;
     sync_rules_step(s, run, &tool, &dests, &display)?;
+    checkpoint(s)?;
+    sync_memory_step(s, run, &tool, &dests)?;
     checkpoint(s)?;
     sync_skills_step(s, run, &tool, &dests, &display)?;
     checkpoint(s)?;
