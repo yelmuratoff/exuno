@@ -419,16 +419,17 @@ fn memory_check_reports_a_wikilink_to_a_note_the_store_lacks() {
     let home = home(&project);
     project.write(
         ".ai/memory/a.md",
-        "---\nname: a\ndescription: links\nmetadata:\n  type: project\n---\n\nSee [[b]], [[kept]], [[named-note|its alias]], and [[kept#section]].\nNotes link with `[[example]]`.\n",
+        "---\nname: a\ndescription: links\nmetadata:\n  type: project\n---\n\nSee [[b]], [[kept]], [[named-note|its alias]], and [[kept#section]].\nNotes link with `[[example]]`. Also [[Kept]], [[kept.md]], [[sub/deep]], and ![[diagram.png]].\n",
     );
     project.write(".ai/memory/kept.md", &note("project", "kept"));
+    project.write(".ai/memory/sub/deep.md", &note("project", "deep"));
     project.write(
         ".ai/memory/other-file.md",
         "---\nname: named-note\ndescription: named\nmetadata:\n  type: project\n---\n\nBody\n",
     );
     project.write(
         ".ai/memory/MEMORY.md",
-        "- [A](a.md)\n- [Kept](kept.md)\n- [Named](other-file.md)\n",
+        "- [A](a.md)\n- [Kept](kept.md)\n- [Named](other-file.md)\n- [Deep](sub/deep.md)\n",
     );
 
     let report = stdout(memory(&project, &home, &["check"]).code(1));
@@ -436,7 +437,16 @@ fn memory_check_reports_a_wikilink_to_a_note_the_store_lacks() {
         report.contains("a.md: links [[b]], which is not in this store"),
         "{report}"
     );
-    for absent in ["[[kept]]", "[[named-note]]", "[[example]]", "[[kept#"] {
+    for absent in [
+        "[[kept]]",
+        "[[named-note]]",
+        "[[example]]",
+        "[[kept#",
+        "[[Kept]]",
+        "[[kept.md]]",
+        "[[sub/deep]]",
+        "diagram.png",
+    ] {
         assert!(!report.contains(absent), "{absent} reported in\n{report}");
     }
 }
