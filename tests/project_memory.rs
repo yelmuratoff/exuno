@@ -414,6 +414,50 @@ fn memory_list_shows_the_project_store_beside_the_tools() {
 }
 
 #[test]
+fn memory_check_reports_a_wikilink_to_a_note_the_store_lacks() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(
+        ".ai/memory/a.md",
+        "---\nname: a\ndescription: links\nmetadata:\n  type: project\n---\n\nSee [[b]], [[kept]], [[named-note|its alias]], and [[kept#section]].\nNotes link with `[[example]]`.\n",
+    );
+    project.write(".ai/memory/kept.md", &note("project", "kept"));
+    project.write(
+        ".ai/memory/other-file.md",
+        "---\nname: named-note\ndescription: named\nmetadata:\n  type: project\n---\n\nBody\n",
+    );
+    project.write(
+        ".ai/memory/MEMORY.md",
+        "- [A](a.md)\n- [Kept](kept.md)\n- [Named](other-file.md)\n",
+    );
+
+    let report = stdout(memory(&project, &home, &["check"]).code(1));
+    assert!(
+        report.contains("a.md: links [[b]], which is not in this store"),
+        "{report}"
+    );
+    for absent in ["[[kept]]", "[[named-note]]", "[[example]]", "[[kept#"] {
+        assert!(!report.contains(absent), "{absent} reported in\n{report}");
+    }
+}
+
+#[test]
+fn memory_check_leaves_a_tool_stores_wikilink_to_a_future_note_alone() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(
+        &store.join("plan.md"),
+        "---\nname: plan\ndescription: plan\nmetadata:\n  type: user\n---\n\nSee [[not-written-yet]].\n",
+    );
+    write(&store.join("MEMORY.md"), "- [Plan](plan.md)\n");
+    project.write(".ai/memory/MEMORY.md", "");
+
+    let report = stdout(memory(&project, &home, &["check"]));
+    assert!(!report.contains("[[not-written-yet]]"), "{report}");
+}
+
+#[test]
 fn memory_check_holds_the_project_store_to_its_types_and_index() {
     let project = memory_project(&["claude"]);
     let home = home(&project);

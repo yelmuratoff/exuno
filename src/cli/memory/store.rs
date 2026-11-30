@@ -383,6 +383,19 @@ pub fn findings(
                 ),
             ));
         }
+        let wikilinks = if spec.project_store {
+            content::wikilinks(note.body())
+        } else {
+            Vec::new()
+        };
+        for target in wikilinks {
+            if !notes.iter().any(|other| answers_to(other, &target)) {
+                found.push((
+                    note.path.clone(),
+                    format!("links [[{target}]], which is not in this store"),
+                ));
+            }
+        }
         for path in content::missing_paths(note.body(), context.home) {
             found.push((
                 note.path.clone(),
@@ -397,6 +410,13 @@ pub fn findings(
         }
     }
     found
+}
+
+/// Whether `[[target]]` names `note`: by its frontmatter `name`, or by its
+/// file name without `.md`.
+fn answers_to(note: &Note, target: &str) -> bool {
+    let stem = note.rel.rsplit('/').next().unwrap_or(&note.rel);
+    note.name == target || stem.strip_suffix(".md") == Some(target)
 }
 
 fn oversized(spec: &Spec, text: &str, bytes: usize) -> Option<String> {

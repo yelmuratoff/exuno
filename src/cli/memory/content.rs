@@ -40,6 +40,35 @@ pub fn missing_paths(body: &str, home: Option<&Path>) -> Vec<String> {
     missing
 }
 
+/// The targets of `[[name]]` links in a note's prose, each once, without an
+/// `|alias` or `#heading`. Code spans and fenced blocks are skipped, since a
+/// note that explains the syntax shows `[[name]]` as an example.
+pub fn wikilinks(body: &str) -> Vec<String> {
+    let mut targets: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for prose in line.split('`').step_by(2) {
+            for rest in prose.split("[[").skip(1) {
+                let Some((inner, _)) = rest.split_once("]]") else {
+                    continue;
+                };
+                let target = inner.split(['|', '#']).next().unwrap_or("").trim();
+                if !target.is_empty() && !targets.iter().any(|seen| seen == target) {
+                    targets.push(target.to_string());
+                }
+            }
+        }
+    }
+    targets
+}
+
 /// Inline code spans outside fenced blocks: example output in a fence names
 /// paths that never had to exist.
 fn inline_code(body: &str) -> Vec<&str> {
@@ -134,6 +163,12 @@ mod tests {
     fn fenced_blocks_hold_no_spans() {
         let body = "see `a/b`\n```\n`c/d`\n```\nand `e/f` or `g`\n";
         assert_eq!(inline_code(body), ["a/b", "e/f", "g"]);
+    }
+
+    #[test]
+    fn wikilinks_read_prose_targets_once_without_alias_or_heading() {
+        let body = "See [[a]] and [[ b | B ]], [[a#top]], [[]], `[[code]]`, [[open\n```\n[[fenced]]\n```\n[[c]]";
+        assert_eq!(wikilinks(body), ["a", "b", "c"]);
     }
 
     #[test]
