@@ -292,6 +292,11 @@ defaults:
 post_sync:
   skip: false
 
+# Project memory: notes agents keep between sessions go to .ai/memory/,
+# committed with the code; every tool's agents file points there.
+memory:
+  enabled: true
+
 # Where generated tool files live.
 #   committed — outputs and .ai/.sync-manifest are committed; teammates get
 #               them from `git pull` and CI runs `exuno check`.

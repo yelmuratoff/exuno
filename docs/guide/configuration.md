@@ -29,9 +29,10 @@ tools:
 | `profiles` | Extra config homes, such as work and personal | [Profiles](workspaces-and-profiles.md#profiles-separate-config-homes) |
 | `skills.hide` | Personal skills this project replaces | [Skills](skills.md#hiding-a-personal-skill) |
 | `base_skills` | `false` drops the built-in `exuno` and `memory-review` skills | [Skills](skills.md#the-built-in-exuno-skill) |
+| `memory` | A committed store for the notes agents keep between sessions | [Project memory](#project-memory) below |
 | `backup.retention` | `bounded` (default) or `preserve` | [Backups](backups-and-rollback.md#how-long-backups-are-kept) |
 | `post_sync.skip` | Turn off a tool's `post_sync` command | [`post_sync`](#post_sync) below |
-| `gitignore.update` | `false` stops Exuno from editing `.gitignore` | [Team setup](team-and-automation.md#committed-or-local-outputs) |
+| `gitignore.update` | `false` stops Exuno from editing `.gitignore` and `.gitattributes` | [Team setup](team-and-automation.md#committed-or-local-outputs) |
 | `library.mcp.path` | A default MCP catalog for `exuno mcp` | [MCP catalog](../mcp-library.md) |
 | `format` | Which migrations the project has been through | [Migrating](migrating.md#the-format-revision) |
 
@@ -261,6 +262,31 @@ exuno sync
 Claude Code keeps everything else: `.claude/rules/`, skills, commands, subagents, settings, hooks, and MCP are separate targets.
 
 Delete the old file as well. A `CLAUDE.md` left from an earlier sync is still read by Claude Code, and since nothing updates it, it slowly goes out of date. Sync leaves it in place in case you kept it on purpose; `exuno check` and `exuno doctor` mention it without failing until it is edited, which makes sync refuse it and `check` fail. Once it's gone, the next sync drops it from the manifest.
+
+## Project memory
+
+Agents keep notes between sessions, but each tool keeps them on one machine: Claude Code under `~/.claude/projects/<project>/memory/`, Codex under `~/.codex/`. A decision or a follow-up saved there never reaches a teammate, another machine, or another tool. The project store gives those notes one committed home. `exuno init` turns it on for a new project:
+
+```yaml
+memory:
+  enabled: true
+  dir: .ai/memory              # default
+  index: MEMORY.md             # default
+  types: [project, reference]  # default
+```
+
+With it on, every sync appends a "Project Memory" section to each tool's agents file (Zed, which has none, gets it in its merged `.rules`). The section tells the agent to read `.ai/memory/MEMORY.md` when a task starts, to save project facts there as one file per note with `name`, `description`, and `type` frontmatter plus a line in the index, and to keep personal notes (the user's preferences, corrections to how it works) in its own memory. Claude Code also gets `@.ai/memory/MEMORY.md` at the end of `CLAUDE.md`, so it loads the index at session start. Agents write the notes and you commit `.ai/memory/` like code, so a note reaches the team through review. Sync never writes there, and `adopt` leaves the generated section out of `AGENTS.md`.
+
+The store stays the one place project notes live. Sync keeps `.ai/memory/MEMORY.md merge=union` in a managed block of `.gitattributes`, so two branches that each add a note merge without a conflict: git keeps the index lines from both sides, in no fixed order. `gitignore.update: false` leaves `.gitattributes` alone as well. In Claude Code the guard hook refuses a `project` or `reference` note written to Claude's own memory of this project and names the store path to use instead; personal notes still go through. The hook works out that path on macOS and Linux; on Windows it lets these writes through.
+
+[`exuno memory`](commands.md#memory) reads the store as the `project` row next to the tools' stores, so `memory check` holds it to `memory.types` and to the smallest index limit of the tools that load it, and `doctor` counts it in its Memory section. `exuno memory adopt` copies this project's notes of an accepted type from the tools' stores into it.
+
+A tool's YAML adds its part under `targets.memory`:
+
+| Field | What it does |
+| --- | --- |
+| `import` | Text added after the section. `{index}` becomes the index path relative to the agents file (Claude: `@{index}`) |
+| `enabled: false` | No section and no import for this tool. Tools that write the same agents file must agree on this and on `import`, or sync stops |
 
 ## Adding a new tool
 

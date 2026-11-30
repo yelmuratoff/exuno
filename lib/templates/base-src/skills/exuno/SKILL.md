@@ -145,6 +145,10 @@ A rule in `AGENTS.md`/`rules/` is **advisory** — context the model can ignore 
 
 **Read [`references/settings-hooks-and-harness.md`](references/settings-hooks-and-harness.md) when overriding a tool's settings or permissions, writing a hook, or turning an agent mistake into a harness change.** It covers `enable` / `customize` overrides, three-valued `allow` / `ask` / `deny` tiered by consequence, Claude Code's hook events (`SessionStart`, `PreToolUse` blocking on exit 2, `PostToolUse`, `Stop`), the guard hook that keeps edits in `.ai/src/`, and the slip → missing component → smallest fix → stacked-layers loop.
 
+## Project memory
+
+`memory.enabled: true` in `exuno.yaml` (new projects get it from `init`) gives agents a committed note store, `.ai/memory/` unless `memory.dir` says otherwise. Sync appends a Project Memory section to every agents file, Claude Code's `CLAUDE.md` imports the store's `MEMORY.md` index, and `.gitattributes` gets `merge=union` for that index so parallel notes never conflict. Notes typed `project` or `reference` (`memory.types`) go in the store; personal notes (`user`, `feedback`) stay in the tool's own memory, and a rule every session must follow still belongs in `rules/`. Claude's guard hook refuses a project note written to Claude's own memory. `exuno memory check` reads the store as the `project` row, and `exuno memory adopt` copies project notes into it from the tools' stores. A tool's part is `targets.memory.import`; `targets.memory.enabled: false` leaves one tool out.
+
 ## Maintenance
 
 **Read [`references/maintenance.md`](references/maintenance.md) when running `exuno update`, `resolve`, `simplify`, `check`, `doctor`, `rollback`, `migrate`, or `upgrade-config`, or when investigating stale-override or upstream-drift problems.** It covers `.ai/.pending-resolutions.yaml`, `--strict` in CI, simplify's dry-run and idempotency, backups, rollback and retention, version pins, where outputs live, and the recommended cadence.

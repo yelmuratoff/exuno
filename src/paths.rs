@@ -127,6 +127,31 @@ pub fn parent(path: &str) -> String {
     }
 }
 
+/// `to` as seen from the directory `from_dir`, both absolute: `../` for each
+/// segment `from_dir` has beyond their common ancestor. `to` unchanged when
+/// the two sit on different drives.
+pub fn relative(from_dir: &str, to: &str) -> String {
+    let (from, to_norm) = (normalize(from_dir), normalize(to));
+    if drive_prefix(&from) != drive_prefix(&to_norm) {
+        return to_norm;
+    }
+    let segments = |path: &str| -> Vec<String> {
+        path.split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (from, to_segments) = (segments(&from), segments(&to_norm));
+    let common = from
+        .iter()
+        .zip(&to_segments)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts: Vec<String> = vec!["..".to_string(); from.len() - common];
+    parts.extend(to_segments[common..].iter().cloned());
+    parts.join("/")
+}
+
 /// `_path_leaf_r`: `basename` without a suffix argument.
 pub fn leaf(path: &str) -> String {
     let trimmed = trim_trailing_slashes(path);
@@ -751,6 +776,17 @@ mod tests {
 
     fn paths() -> Paths {
         Paths::new("/proj", "/private/proj", Some("/home/me"))
+    }
+
+    #[test]
+    fn relative_climbs_to_the_common_ancestor() {
+        assert_eq!(
+            relative("/p", "/p/.ai/memory/MEMORY.md"),
+            ".ai/memory/MEMORY.md"
+        );
+        assert_eq!(relative("/p/.claude-hub", "/p/.ai/m.md"), "../.ai/m.md");
+        assert_eq!(relative("/a/b", "/c/d.md"), "../../c/d.md");
+        assert_eq!(relative("C:/p", "D:/m.md"), "D:/m.md");
     }
 
     #[test]

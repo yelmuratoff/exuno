@@ -168,6 +168,16 @@ impl Project {
             .unwrap_or_default())
     }
 
+    /// The `memory:` store, when the project config enables it.
+    pub fn memory(&self) -> Result<Option<crate::config::memory::Settings>, Error> {
+        match self.config_text()? {
+            None => Ok(None),
+            Some(text) => {
+                crate::config::memory::Settings::from_config(&text).map_err(Error::Config)
+            }
+        }
+    }
+
     /// Union of the configured and legacy enabled sets.
     pub fn enabled_tools(&self) -> Result<BTreeSet<String>, Error> {
         let mut set: BTreeSet<String> = self.configured_enabled_tools()?.into_iter().collect();

@@ -18,7 +18,9 @@ use crate::output::style::Style;
 use crate::paths::{self, Paths};
 use crate::project::Project;
 use crate::transaction::manifest::{self, Manifest};
-use crate::{Error, config::catalog, config::template_manifest, config::yaml_subset};
+use crate::{
+    Error, config::catalog, config::memory, config::template_manifest, config::yaml_subset,
+};
 
 type Discover<'a> = &'a dyn Fn() -> Result<Project, Error>;
 type Confirm<'a> = &'a mut dyn FnMut(&str) -> bool;
@@ -116,6 +118,8 @@ pub struct Adoption {
     pub units_from_mcp: bool,
     /// Settings keys that `skills.hide` in the project config writes.
     pub hidden_keys: Vec<KeyPath>,
+    /// What sync appends after the source, left out of the copy back.
+    pub generated_tail: Vec<u8>,
 }
 
 /// What `_adopt_resolve_dest` needs besides the destination.
@@ -230,6 +234,7 @@ impl<'a> Resolver<'a> {
             keyed: false,
             units_from_mcp: false,
             hidden_keys: Vec::new(),
+            generated_tail: Vec::new(),
         }
     }
 
@@ -387,6 +392,29 @@ impl<'a> Resolver<'a> {
         } else {
             found.source_abs = format!("{}/{raw}", self.root());
             found.source_rel = raw;
+        }
+        let settings = self.project.memory().map_err(|e| e.to_string())?;
+        if let Some(settings) = settings
+            && tool.flag("targets.memory.enabled") != Some(false)
+        {
+            let index = self.paths.absolute(&settings.index_path());
+            let import = tool.value("targets.memory.import");
+            found.generated_tail =
+                memory::agents_block(&settings, &import, &found.dest_abs, &index).into_bytes();
+        }
+        let tracked = Manifest::load(&self.root())
+            .map_err(|e| e.to_string())?
+            .is_some_and(|manifest| manifest.entry(&found.dest_rel).is_some());
+        if tracked {
+            let current = std::fs::read(&found.dest_abs).unwrap_or_default();
+            let source = std::fs::read(&found.source_abs).unwrap_or_default();
+            let own = memory::without_agents_block(&current, &found.generated_tail);
+            if memory::has_section(&own) && !memory::has_section(&source) {
+                return Err(format!(
+                    "{0} still holds a Project Memory section from an earlier sync. Remove that section from {0} by hand, then adopt again.",
+                    found.dest_rel
+                ));
+            }
         }
         Ok(found)
     }
@@ -716,7 +744,10 @@ fn hash(path: &str) -> Option<String> {
 /// a new one takes the destination's mode under the umask.
 pub(crate) fn copy_into_source(found: &Adoption) -> Result<(), Error> {
     let bytes = std::fs::read(&found.dest_abs).map_err(|e| Error::io(&found.dest_abs, e))?;
-    write_into_source(found, &bytes)
+    write_into_source(
+        found,
+        &memory::without_agents_block(&bytes, &found.generated_tail),
+    )
 }
 
 /// What adopting a key-owned file writes: its source with the owned

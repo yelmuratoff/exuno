@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use super::passes::{Dests, source_path, tool_source};
 use super::{Run, Step, Stop, io, tools};
+use crate::config::memory;
 use crate::config::skill_metadata;
 use crate::config::tool::Tool;
 use crate::engine::filters::Filter;
@@ -449,6 +450,39 @@ fn retain_frontmatter_keys(s: &mut Session, tool: &Tool, target: &str, files: &[
         "{}: dropped frontmatter {key_noun} {keys} (allowlist targets.{target}.frontmatter_keys) from {filtered_files} {file_noun}",
         tool.display_name()
     ));
+    Ok(())
+}
+
+pub(super) fn sync_memory_step(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -> Step {
+    let Some(settings) = &run.memory else {
+        return Ok(());
+    };
+    if tool.flag("targets.memory.enabled") == Some(false) {
+        return Ok(());
+    }
+    let target = if !dests.agents.is_empty() {
+        dests.agents.clone()
+    } else if tool.value("targets.rules.merge_to_file") == "true" && !dests.rules.is_empty() {
+        dests.rules.clone()
+    } else {
+        return Ok(());
+    };
+    let leaf = paths::leaf(&target);
+    let index = settings.index_path();
+    if s.dry_run {
+        s.log
+            .step(&format!("Would point {leaf} at {index} (dry-run)"));
+        return Ok(());
+    }
+    if !s.ws.is_file(&target) {
+        return Ok(());
+    }
+    let import = tool.value("targets.memory.import");
+    let block = memory::agents_block(settings, &import, &target, &s.paths.absolute(&index));
+    s.ws.append(&target, block.as_bytes())
+        .map_err(|e| io(s, e))?;
+    s.record_write(&target);
+    s.log.step(&format!("Pointed {leaf} at {index}"));
     Ok(())
 }
 

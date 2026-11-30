@@ -291,6 +291,11 @@ impl Doctor<'_> {
     /// `Memory`: what `exuno memory check` would find for this project, counted.
     fn check_memory(&mut self, env: &super::memory::Env) -> Result<(), Error> {
         let style = self.style;
+        match self.project.memory() {
+            Err(Error::Config(message)) => self.fail(&message)?,
+            Err(other) => return Err(other),
+            Ok(_) => {}
+        }
         let summary = match super::memory::summary(&self.root, env) {
             Ok(summary) => summary,
             Err(error) => return self.info(&format!("Agent memory not read: {error}")),
@@ -300,6 +305,16 @@ impl Doctor<'_> {
             1 => "1 note".to_string(),
             n => format!("{n} notes"),
         };
+        if summary.adoptable > 0 {
+            let adoptable = match summary.adoptable {
+                1 => "1 project note".to_string(),
+                n => format!("{n} project notes"),
+            };
+            self.advise(&format!(
+                "{adoptable} in a tool's own memory can go to the project store — run {}",
+                style.cyan("exuno memory adopt")
+            ))?;
+        }
         match summary.issues {
             0 => self.ok(&format!("Agent memory: {notes}, nothing to fix")),
             n => {

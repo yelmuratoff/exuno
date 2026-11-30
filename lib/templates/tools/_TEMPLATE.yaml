@@ -197,6 +197,14 @@ targets:
   #     name: "my-skills"
   #   # exclude: ".agents/*"     # Optional: filter template paths
 
+  # Project memory (acts only with `memory.enabled: true` in exuno.yaml).
+  # Every tool's agents file gets the section pointing at the project store;
+  # `import` is appended after it, with {index} as the store's index relative
+  # to the agents file. `enabled: false` drops both. Tools writing the same
+  # agents file must agree on both keys.
+  # memory:
+  #   import: "@{index}"
+
   # `profile_scoped: false` works on any target: `exuno profile add` keeps
   # the base dest instead of rewriting it into the profile's config home, for
   # project-level content every home shares.
