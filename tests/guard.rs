@@ -66,6 +66,188 @@ fn path_str(path: &Path) -> String {
     path.to_str().unwrap().to_string()
 }
 
+/// Where Claude Code keeps its own memory of the project at `slug_of`,
+/// below a fake home inside `project`.
+fn claude_memory(project: &Project, slug_of: &Path) -> String {
+    let slug: String = common::canonical_engine_path(slug_of)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    path_str(&project.join(&format!(".h/.claude/projects/{slug}/memory")))
+}
+
+/// A `Write` payload creating `path` with a memory note of `kind`.
+fn write_note(project: &Project, path: &str, kind: &str) -> Output {
+    let payload = format!(
+        "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\"tool_input\":{{\"file_path\":\"{path}\",\"content\":\"---\\nname: plan\\ndescription: the plan\\nmetadata:\\n  node_type: memory\\n  type: {kind}\\n---\\n\\nBody\\n\"}}}}"
+    );
+    run_guard(project, payload.as_bytes())
+}
+
+/// `write_note` with the note body and the hook's environment chosen.
+fn write_note_with(project: &Project, path: &str, content: &str, env: &[(&str, String)]) -> Output {
+    use std::io::Write;
+    let payload = format!(
+        "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\"tool_input\":{{\"file_path\":\"{path}\",\"content\":\"{content}\"}}}}"
+    );
+    let mut command = StdCommand::new("sh");
+    command
+        .arg(project.join(GUARD))
+        .env("CLAUDE_PROJECT_DIR", project.path())
+        .current_dir(project.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn set_memory(project: &Project, block: &str) {
+    let config = project
+        .read(".ai/exuno.yaml")
+        .replace("memory:\n  enabled: true\n", block);
+    project.write(".ai/exuno.yaml", &config);
+}
+
+#[test]
+fn guard_sends_a_project_note_from_claude_memory_to_the_project_store() {
+    let project = synced_project();
+    let note = format!("{}/plan.md", claude_memory(&project, project.path()));
+    let output = write_note(&project, &note, "project");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("This project keeps 'project' notes in .ai/memory/"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("add its line to .ai/memory/MEMORY.md"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn guard_lets_a_personal_note_and_the_local_index_through() {
+    let project = synced_project();
+    let dir = claude_memory(&project, project.path());
+    let personal = write_note(&project, &format!("{dir}/taste.md"), "feedback");
+    assert_eq!(personal.status.code(), Some(0));
+    let index = guard_for(&project, &format!("{dir}/MEMORY.md"));
+    assert_eq!(index.status.code(), Some(0));
+}
+
+#[test]
+fn guard_leaves_another_projects_memory_alone() {
+    let project = synced_project();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let note = format!("{}/plan.md", claude_memory(&project, elsewhere.path()));
+    assert_eq!(
+        write_note(&project, &note, "project").status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn guard_lets_claude_memory_be_while_project_memory_is_off() {
+    let project = synced_project();
+    set_memory(&project, "memory:\n  enabled: false\n");
+    let note = format!("{}/plan.md", claude_memory(&project, project.path()));
+    assert_eq!(
+        write_note(&project, &note, "project").status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn guard_reads_the_type_of_the_note_an_edit_leaves_unchanged() {
+    let project = synced_project();
+    let dir = claude_memory(&project, project.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = format!("{dir}/links.md");
+    std::fs::write(
+        &note,
+        "---\nname: links\nmetadata:\n  type: reference\n---\n\nOld\n",
+    )
+    .unwrap();
+    assert_eq!(guard_for(&project, &note).status.code(), Some(2));
+}
+
+#[test]
+fn guard_reads_the_config_exuno_config_path_names() {
+    let project = synced_project();
+    set_memory(&project, "memory:\n  enabled: false\n");
+    project.write("other.yaml", "memory:\n  enabled: true\n");
+    let note = format!("{}/plan.md", claude_memory(&project, project.path()));
+    let content = "---\\nname: plan\\ntype: project\\n---\\n";
+    let env = [("EXUNO_CONFIG_PATH", "other.yaml".to_string())];
+    assert_eq!(
+        write_note_with(&project, &note, content, &env)
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn guard_lets_writes_through_when_the_config_is_unreadable_yaml() {
+    let project = synced_project();
+    project.write(".ai/exuno.yaml", "memory: [enabled: true\n  : : :\n\t-\n");
+    let note = format!("{}/plan.md", claude_memory(&project, project.path()));
+    assert_eq!(
+        write_note(&project, &note, "project").status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn guard_keeps_every_block_list_type_despite_a_comment() {
+    let project = synced_project();
+    set_memory(
+        &project,
+        "memory:\n  enabled: true\n  types:\n    - project  # shared\n    - decision\n",
+    );
+    let note = format!("{}/b.md", claude_memory(&project, project.path()));
+    assert_eq!(
+        write_note(&project, &note, "decision").status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn guard_reads_the_type_from_frontmatter_not_the_body() {
+    let project = synced_project();
+    let note = format!("{}/taste.md", claude_memory(&project, project.path()));
+    let content = "---\\nname: taste\\nmetadata:\\n  type: feedback\\n---\\n\\ntype: project\\n";
+    assert_eq!(
+        write_note_with(&project, &note, content, &[]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn guard_follows_the_configured_types_and_store() {
+    let project = synced_project();
+    set_memory(
+        &project,
+        "memory:\n  enabled: true  # shared notes\n  dir: \"docs/memory/\"\n  types:\n    - decision\n",
+    );
+    let dir = claude_memory(&project, project.path());
+    let project_note = write_note(&project, &format!("{dir}/a.md"), "project");
+    assert_eq!(project_note.status.code(), Some(0));
+    let output = write_note(&project, &format!("{dir}/b.md"), "decision");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("'decision' notes in docs/memory/"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("other than: decision)"), "{stderr}");
+}
+
 #[test]
 fn guard_sync_installs_it_as_an_executable_hook() {
     let project = synced_project();
