@@ -201,6 +201,33 @@ fn retention_bounded_sync_applies_age_and_count_limits_and_sweeps_old_staging() 
 }
 
 #[test]
+fn retention_sync_prunes_leftovers_of_a_removal_that_stopped_partway() {
+    let project = Project::empty();
+    init_project(&project);
+    project.write(
+        ".ai/backups/20200101T000000Z-sync-1/files/CLAUDE.md",
+        "old\n",
+    );
+    project.write(
+        ".ai/backups/20200102T000000Z-sync-2/files/CLAUDE.md",
+        "old\n",
+    );
+    project.write(
+        ".ai/backups/20200102T000000Z-sync-2/metadata",
+        "schema=1\noperation=sync\n",
+    );
+    project.write(".ai/backups/20200103T000000Z-sync-3/notes.txt", "kept\n");
+    project
+        .exuno()
+        .args(["sync", "--only", "claude", "--force"])
+        .assert()
+        .success();
+    assert!(!project.join(".ai/backups/20200101T000000Z-sync-1").exists());
+    assert!(!project.join(".ai/backups/20200102T000000Z-sync-2").exists());
+    assert!(project.exists(".ai/backups/20200103T000000Z-sync-3/notes.txt"));
+}
+
+#[test]
 fn retention_preserve_sync_keeps_snapshots_and_every_staging_kind_despite_low_limits() {
     let project = Project::empty();
     init_project(&project);

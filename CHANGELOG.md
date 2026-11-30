@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Backup pruning:** removes a backup whose copy holds a read-only folder instead of stopping halfway, and clears the leftovers such a stop used to leave (a `files/` copy without `.complete`) under the same count and age limits ([#80](https://github.com/yelmuratoff/exuno/issues/80)).
 - **`exuno memory check`:** reports a `[[name]]` link in the project store to a note the store doesn't hold, such as one that stayed in a tool's memory after `memory adopt` ([#92](https://github.com/yelmuratoff/exuno/issues/92)).
 - **Built-in skills:** `memory-review` and the `exuno` skill's references now cover the committed `.ai/memory/` store, `memory adopt`, and the guard's memory check.
 - **`_TEMPLATE.yaml`:** no longer says a tool's `enabled: false` turns it off; `tools.enabled` decides.

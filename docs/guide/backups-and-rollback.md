@@ -51,6 +51,7 @@ After each operation, successful or restored after a failure, Exuno prunes old b
 
 - `EXUNO_BACKUP_LIMIT` changes the count and `EXUNO_BACKUP_MAX_AGE_DAYS` changes the age. Each takes a non-negative integer; `0` turns that limit off.
 - Temporary folders left by an interrupted run are removed on the next backup once they're more than 24 hours old.
+- A backup folder that kept its `files/` copy but has no `.complete` falls under the same count and age limits, dated by its id like any other backup. Releases up to 0.50.0 left such folders when a backup's copy held a read-only folder and its removal stopped partway. Rollback can't use one, and no backup in progress looks like this, since Exuno writes each one under a `.tmp.` name and renames it in finished.
 
 To keep everything, set this in `.ai/exuno.yaml` (or the file `EXUNO_CONFIG_PATH` names):
 

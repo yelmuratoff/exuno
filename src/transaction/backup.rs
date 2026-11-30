@@ -784,6 +784,22 @@ pub fn restore(supplied_root: &str, requested: &str) -> Result<(), Error> {
 }
 
 fn complete_snapshots(store: &str) -> Vec<String> {
+    snapshot_dirs(store, |path| path.join(".complete").is_file())
+}
+
+/// What a snapshot leaves when its removal stopped partway: a timestamped
+/// folder that kept its `files/` copy but lost `.complete`. A snapshot is
+/// staged under `.tmp.*` and renamed in with the marker, so no live one looks
+/// like this. Rollback refuses it; pruning may remove it.
+fn snapshot_leftovers(store: &str) -> Vec<String> {
+    snapshot_dirs(store, |path| {
+        snapshot_day(&paths::leaf(&path.disk_text())).is_some()
+            && path.join("files").is_dir()
+            && !path.join(".complete").exists()
+    })
+}
+
+fn snapshot_dirs(store: &str, keep: impl Fn(&Path) -> bool) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(store) else {
         return Vec::new();
     };
@@ -794,11 +810,41 @@ fn complete_snapshots(store: &str) -> Vec<String> {
         .map(|name| format!("{store}/{name}"))
         .filter(|path| {
             let path = Path::new(path);
-            !path.is_symlink() && path.is_dir() && path.join(".complete").is_file()
+            !path.is_symlink() && path.is_dir() && keep(path)
         })
         .collect();
     found.sort();
     found
+}
+
+/// Removes a snapshot even when its `files/` copy kept a folder's read-only
+/// mode, which would otherwise stop the removal after `.complete` is gone.
+fn remove_snapshot(path: &Path) -> std::io::Result<()> {
+    allow_removal(path)?;
+    remove_all(path)
+}
+
+#[cfg(unix)]
+fn allow_removal(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mut permissions = meta.permissions();
+    if permissions.mode() & 0o700 != 0o700 {
+        permissions.set_mode(permissions.mode() | 0o700);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    for entry in std::fs::read_dir(path)? {
+        allow_removal(&entry?.path())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn allow_removal(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// `backup_latest`.
@@ -891,10 +937,12 @@ fn prune_at(
 
     let canonical = canonical_root(supplied_root)?;
     let store = validate_store(&canonical)?;
-    let snapshots = complete_snapshots(&store);
+    let mut snapshots = complete_snapshots(&store);
+    snapshots.extend(snapshot_leftovers(&store));
     if snapshots.is_empty() {
         return Ok(());
     }
+    snapshots.sort();
     let latest = latest(&canonical)?.unwrap_or_default();
 
     let today = days_since_epoch(now);
@@ -905,7 +953,7 @@ fn prune_at(
             && snapshot_day(&paths::leaf(&candidate))
                 .is_some_and(|day| today - day > max_age as i64);
         if too_old {
-            remove_all(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
+            remove_snapshot(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
         } else {
             survivors.push(candidate);
         }
@@ -922,7 +970,7 @@ fn prune_at(
         if candidate == latest {
             continue;
         }
-        remove_all(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
+        remove_snapshot(Path::new(&candidate)).map_err(|e| Error::io(&candidate, e))?;
         remove_count -= 1;
     }
     Ok(())
@@ -1288,6 +1336,71 @@ mod tests {
                 .to_string(),
             "Backup limit must be a non-negative integer: x"
         );
+    }
+
+    #[test]
+    fn pruning_clears_snapshot_leftovers_without_a_marker_by_the_same_rules() {
+        let p = Project::new();
+        let now = at(1_789_323_442);
+        p.write(
+            ".ai/backups/20200101T000000Z-sync-1/files/AGENTS.md",
+            "old\n",
+        );
+        p.write(
+            ".ai/backups/20200102T000000Z-sync-2/files/AGENTS.md",
+            "old\n",
+        );
+        p.write(
+            ".ai/backups/20200102T000000Z-sync-2/metadata",
+            "schema=1\noperation=sync\n",
+        );
+        p.write(".ai/backups/not-a-snapshot/files/AGENTS.md", "kept\n");
+        p.write(
+            ".ai/backups/20200103T000000Z-sync-3/metadata",
+            "schema=1\noperation=sync\n",
+        );
+        prune_at(&p.root, Some("0"), Some("30"), now, Retention::Bounded).unwrap();
+        assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
+        assert!(!p.path(".ai/backups/20200102T000000Z-sync-2").exists());
+        assert!(p.path(".ai/backups/not-a-snapshot").exists());
+        assert!(p.path(".ai/backups/20200103T000000Z-sync-3").exists());
+
+        p.write(
+            ".ai/backups/20260901T000000Z-sync-5/files/AGENTS.md",
+            "recent\n",
+        );
+        p.fake_snapshot("20260902T000000Z-sync-4");
+        prune_at(&p.root, Some("1"), Some("0"), now, Retention::Bounded).unwrap();
+        assert!(!p.path(".ai/backups/20260901T000000Z-sync-5").exists());
+        assert_eq!(
+            latest(&p.root).unwrap(),
+            Some(p.abs(".ai/backups/20260902T000000Z-sync-4"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pruning_removes_a_snapshot_whose_copy_holds_a_read_only_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = Project::new();
+        p.fake_snapshot("20200101T000000Z-sync-1");
+        let locked = p.path(".ai/backups/20200101T000000Z-sync-1/files/locked");
+        p.write(
+            ".ai/backups/20200101T000000Z-sync-1/files/locked/note.md",
+            "x\n",
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        p.fake_snapshot("20200102T000000Z-sync-2");
+
+        prune_at(
+            &p.root,
+            Some("0"),
+            Some("1"),
+            at(1_789_323_442),
+            Retention::Bounded,
+        )
+        .unwrap();
+        assert!(!p.path(".ai/backups/20200101T000000Z-sync-1").exists());
     }
 
     #[test]
