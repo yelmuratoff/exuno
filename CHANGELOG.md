@@ -6,6 +6,7 @@
 
 - **Built-in skills:** `memory-review` and the `exuno` skill's references now cover the committed `.ai/memory/` store, `memory adopt`, and the guard's memory check.
 - **`_TEMPLATE.yaml`:** no longer says a tool's `enabled: false` turns it off; `tools.enabled` decides.
+- **`exuno --help`:** links to the renamed repository, lists `sync --quiet` and `--json`, mentions `memory adopt`, and shows `skills show exuno`. `memory --help` names the project store and the twice-indexed note check.
 
 ## 0.50.0
 

@@ -18,7 +18,10 @@ const COMMANDS: [(&str, &str); 32] = [
         "skills",
         "Inspect project skills and explicit external catalogs",
     ),
-    ("memory", "Check agent memory, or turn a note into a rule"),
+    (
+        "memory",
+        "Check agent memory, promote a note, or adopt project notes",
+    ),
     ("mcp", "Inspect an MCP catalog and prepare per-tool sources"),
     ("enable", "Opt in to one or more tools"),
     ("disable", "Opt out of one or more tools"),
@@ -80,12 +83,14 @@ const SYNC_OPTIONS: &str = "    --only <tools>    Sync only these tools (comma-s
     --force           Overwrite destination files even if they were edited manually
     --if-stale        Sync only when source changed since the last sync (else no-op)
     --workspace       Run sync in every .ai/ below cwd (bottom-up alphabetical)
+    -q, --quiet       Print only warnings, errors, and the closing summary
+    --json            Print a one-line JSON summary on stdout after a successful run
 ";
 
 const EXAMPLES: &str = "    exuno init
     exuno list
     exuno skills list
-    exuno skills show agentsync
+    exuno skills show exuno
     exuno skills check
     exuno skills catalog list --catalog cards.tsv
     exuno mcp list --library catalog/mcp
@@ -146,7 +151,7 @@ pub fn usage(style: &Style) -> String {
     text.push_str(&format!(
         "\n  {}\n{}\n\n",
         style.green("DOCS"),
-        style.dim("    https://github.com/yelmuratoff/agent")
+        style.dim("    https://github.com/yelmuratoff/exuno")
     ));
     text
 }
@@ -193,9 +198,9 @@ mod tests {
         ));
         assert!(text.contains("\n    eval \"$(exuno shell-init zsh)\"   # add to ~/.zshrc\n"));
         assert!(text.ends_with(
-            "    exuno refresh --dry-run\n\n  DOCS\n    https://github.com/yelmuratoff/agent\n\n"
+            "    exuno refresh --dry-run\n\n  DOCS\n    https://github.com/yelmuratoff/exuno\n\n"
         ));
-        assert_eq!(text.lines().count(), 93);
+        assert_eq!(text.lines().count(), 95);
     }
 
     #[test]
@@ -206,7 +211,7 @@ mod tests {
             engine_version()
         )));
         assert!(text.contains("\n    \x1b[36mshell-init\x1b[0m     Print a shell hook"));
-        assert!(text.ends_with("\x1b[2m    https://github.com/yelmuratoff/agent\x1b[0m\n\n"));
+        assert!(text.ends_with("\x1b[2m    https://github.com/yelmuratoff/exuno\x1b[0m\n\n"));
     }
 
     #[test]

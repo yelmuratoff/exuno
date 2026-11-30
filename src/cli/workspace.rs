@@ -7,7 +7,7 @@ use crate::output::style::Style;
 use crate::paths;
 
 /// Syncs every project below `cwd` with `args`, `--workspace` removed. The
-/// status is that of the last project that failed, or 0.
+/// status is the highest any project returned, or 0.
 pub fn run(
     cwd: &str,
     args: &[String],
