@@ -761,7 +761,7 @@ mod tests {
         let config = std::fs::read_to_string(Path::new(&root).join(".ai/exuno.yaml")).unwrap();
         assert!(config.starts_with("# Exuno — Project Configuration\n# All keys are optional — remove any that you leave at the default.\n\nexuno_version: \"9.9.9\"\nformat: 3\n\n# Tools:"));
         assert!(config.contains("\ntools:\n  enabled: []\n\n# Source paths"));
-        assert!(config.ends_with("outputs: committed\n\n# .gitignore management (false leaves the managed block untouched).\ngitignore:\n  update: true\n"));
+        assert!(config.ends_with("outputs: committed\n\n# .gitignore and .gitattributes management (false leaves their managed blocks untouched).\ngitignore:\n  update: true\n"));
         assert_eq!(
             std::fs::read_to_string(Path::new(&root).join(REL))
                 .unwrap()

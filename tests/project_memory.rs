@@ -184,7 +184,7 @@ fn a_store_outside_the_project_stops_sync() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "memory.dir must be a directory inside the project: ../shared",
+            "no ., .. or .git part): ../shared",
         ));
 }
 
@@ -424,8 +424,8 @@ fn memory_check_holds_the_project_store_to_its_types_and_index() {
     project.write(".ai/memory/MEMORY.md", &index);
 
     let report = stdout(memory(&project, &home, &["check"]).code(1));
+    assert!(!report.contains("lines load"), "{report}");
     for expected in [
-        "MEMORY.md: 203 lines; only the first 200 lines or 25600 bytes load",
         "MEMORY.md: links to gone.md, which does not exist",
         "MEMORY.md: lists taste.md more than once; keep one line",
         "loose.md: not listed in MEMORY.md",
@@ -467,9 +467,7 @@ fn doctor_fails_on_a_store_outside_the_project_and_finishes_the_report() {
     let home = home(&project);
     doctor(&project, &home)
         .code(2)
-        .stdout(predicate::str::contains(
-            "memory.dir must be a directory inside the project: ../away",
-        ))
+        .stdout(predicate::str::contains("no ., .. or .git part): ../away"))
         .stdout(predicate::str::contains("Cross-project"));
 }
 
@@ -491,7 +489,8 @@ fn memory_adopt_copies_project_notes_and_leaves_every_tool_copy() {
         "plan.md → .ai/memory/plan.md",
         "taste.md is 'feedback' — stays with claude",
         "Copied 1 note into .ai/memory/; commit it so every agent reads it",
-        "delete them so the\nagent does not load each note twice",
+        "delete them and\ntheir lines in the tool's own index",
+        "MEMORY.md gains:\n    - [Plan](plan.md) — the plan\n",
     ] {
         assert!(said.contains(expected), "missing {expected:?} in\n{said}");
     }
@@ -573,7 +572,10 @@ fn memory_adopt_keeps_both_copies_when_they_differ() {
         said.contains("plan.md differs from .ai/memory/plan.md"),
         "{said}"
     );
-    assert!(said.contains("No project notes to adopt."), "{said}");
+    assert!(
+        said.contains("Nothing copied; the notes marked ! need you first."),
+        "{said}"
+    );
     assert_eq!(
         project.read(".ai/memory/plan.md"),
         note("project", "the plan")
@@ -617,4 +619,112 @@ fn a_store_symlinked_out_of_the_project_is_not_read_or_written() {
         .stderr(predicate::str::contains(
             "Warning: memory.dir resolves outside the project: .ai/memory",
         ));
+}
+
+// A symlink pointing outside the project needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn memory_off_leaves_a_symlinked_gitattributes_alone() {
+    let project = configured(&["claude"], OFF);
+    let away = tempfile::tempdir().unwrap();
+    std::fs::write(away.path().join("attrs"), "*.png binary\n").unwrap();
+    std::os::unix::fs::symlink(away.path().join("attrs"), project.join(".gitattributes")).unwrap();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        std::fs::read_to_string(away.path().join("attrs")).unwrap(),
+        "*.png binary\n"
+    );
+}
+
+#[test]
+fn a_missing_agents_source_does_not_stack_sections() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  agents:\n    source: \".ai/src/GONE.md\"\n",
+    );
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project
+            .read("CLAUDE.md")
+            .matches("## Project Memory")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn adopting_an_unedited_claude_md_finds_nothing_to_adopt() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project
+        .exuno()
+        .args(["adopt", "CLAUDE.md", "--yes"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Nothing to adopt"));
+}
+
+#[test]
+fn memory_adopt_skips_stores_every_project_shares() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    write(
+        &home.join(".codex/memories/stray.md"),
+        &note("project", "from somewhere else"),
+    );
+    let store = claude_store(&project, &home);
+    write(&store.join("plan.md"), &note("project", "the plan"));
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(!said.contains("stray.md"), "{said}");
+    assert!(!project.exists(".ai/memory/stray.md"));
+    assert!(project.exists(".ai/memory/plan.md"));
+}
+
+#[test]
+fn memory_adopt_withholds_a_note_with_a_credential() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    let secret = "---\nname: n\ndescription: d\ntype: project\n---\n\ntoken ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    write(&store.join("deploy.md"), secret);
+
+    let said = stdout(memory(&project, &home, &["adopt"]).success());
+    assert!(
+        said.contains("deploy.md line 7 looks like a credential"),
+        "{said}"
+    );
+    assert!(!project.exists(".ai/memory/deploy.md"));
+}
+
+#[test]
+fn memory_adopt_adds_a_line_linking_two_notes_once() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("a.md"), &note("project", "a"));
+    write(&store.join("b.md"), &note("project", "b"));
+    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
+
+    memory(&project, &home, &["adopt"]).success();
+    assert_eq!(
+        project.read(".ai/memory/MEMORY.md"),
+        "- [A](a.md) and [B](b.md)\n"
+    );
+}
+
+#[test]
+fn memory_adopt_builds_a_line_when_the_tool_line_links_a_note_that_stays() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    let store = claude_store(&project, &home);
+    write(&store.join("a.md"), &note("project", "a"));
+    write(&store.join("b.md"), &note("feedback", "b"));
+    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
+
+    memory(&project, &home, &["adopt"]).success();
+    assert_eq!(project.read(".ai/memory/MEMORY.md"), "- [n](a.md) — a\n");
 }

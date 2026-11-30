@@ -71,9 +71,9 @@ impl Spec {
         })
     }
 
-    /// The project's own store `memory:` in `exuno.yaml` declares, held to
-    /// the tightest index bounds of the tools that load it.
-    pub fn project_store(settings: &memory::Settings, dir: PathBuf, tools: &[Spec]) -> Self {
+    /// The project's own store `memory:` in `exuno.yaml` declares. Its index
+    /// has no load limit: agents read it whole, through an import or a file read.
+    pub fn project_store(settings: &memory::Settings, dir: PathBuf) -> Self {
         Self {
             tool: PROJECT_STORE.to_string(),
             home: dir,
@@ -82,8 +82,8 @@ impl Spec {
             dirs: vec![String::new()],
             project_key: String::new(),
             index: settings.index.clone(),
-            index_max_lines: tools.iter().filter_map(|spec| spec.index_max_lines).min(),
-            index_max_bytes: tools.iter().filter_map(|spec| spec.index_max_bytes).min(),
+            index_max_lines: None,
+            index_max_bytes: None,
             types: settings.types.clone(),
             project_store: true,
         }

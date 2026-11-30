@@ -304,7 +304,7 @@ memory:
 #               `exuno sync` (see `exuno setup-hooks`).
 outputs: {outputs}
 
-# .gitignore management (false leaves the managed block untouched).
+# .gitignore and .gitattributes management (false leaves their managed blocks untouched).
 gitignore:
   update: true
 ",

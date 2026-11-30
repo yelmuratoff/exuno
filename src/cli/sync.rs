@@ -697,7 +697,7 @@ fn start_transaction(
     let root = s.paths.root.clone();
     let mut targets = run.backup_targets.clone();
     if run.update_gitignore {
-        for name in MANAGED_GIT_FILES {
+        for name in managed_git_files(run, &root) {
             let link = format!("{root}/{name}");
             if Path::new(&link).is_symlink()
                 && let Ok(target) = std::fs::canonicalize(&link)
@@ -721,8 +721,17 @@ fn start_transaction(
     Ok(())
 }
 
-/// The git files whose managed block sync keeps, both behind `gitignore.update`.
-const MANAGED_GIT_FILES: [&str; 2] = [".gitignore", ".gitattributes"];
+const GITATTRIBUTES: &str = ".gitattributes";
+
+/// The git files whose managed block this run keeps, behind `gitignore.update`:
+/// `.gitattributes` only while project memory is on or its block remains.
+fn managed_git_files(run: &Run, root: &str) -> Vec<&'static str> {
+    let mut names = vec![".gitignore"];
+    if run.memory.is_some() || gitignore::has_managed_block(&Path::new(root).join(GITATTRIBUTES)) {
+        names.push(GITATTRIBUTES);
+    }
+    names
+}
 
 /// Where to write the managed block of `name`: refused when the path is not
 /// a safe output.
@@ -763,11 +772,11 @@ fn finalize(
             gitignore::update(&path, &ignored, &mut s.log).map_err(|e| io(s, e))?;
             s.log.blank();
         }
-        let merged: Vec<String> = run.memory.iter().map(|m| m.gitattributes()).collect();
-        let path = managed_git_file(s, &root, ".gitattributes")?;
-        if !merged.is_empty() || gitignore::has_managed_block(&path) {
+        if managed_git_files(run, &root).contains(&GITATTRIBUTES) {
+            let merged: Vec<String> = run.memory.iter().map(|m| m.gitattributes()).collect();
+            let path = managed_git_file(s, &root, GITATTRIBUTES)?;
             s.log.info("Updating .gitattributes");
-            gitignore::update_block(&path, ".gitattributes", &merged, &mut s.log)
+            gitignore::update_block(&path, GITATTRIBUTES, &merged, &mut s.log)
                 .map_err(|e| io(s, e))?;
             s.log.blank();
         }

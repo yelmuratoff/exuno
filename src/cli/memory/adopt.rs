@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
+use super::content;
 use super::store::{self, Note, Spec, Store};
 use super::{Found, count, put, shown};
 use crate::Error;
@@ -24,6 +25,8 @@ pub(super) enum Action {
     Held { index_line: String },
     /// The store holds a different file of that name: leave both.
     Conflict,
+    /// `line` looks like a credential, which the committed store must not hold.
+    Withheld { line: usize },
     /// A type the store does not accept, or none: it stays with the tool.
     Personal { kind: String },
 }
@@ -49,15 +52,18 @@ pub(super) fn plan<'a>(found: &'a Found, settings: &Settings) -> Vec<Step<'a>> {
     let mut steps = Vec::new();
     for (spec, store, notes) in &found.stores {
         let spec = &found.specs[*spec];
-        if spec.project_store {
+        if spec.project_store || store.project.is_empty() {
             continue;
         }
         let index = std::fs::read_to_string(store.dir.join(&spec.index)).unwrap_or_default();
         for note in notes {
+            let credential = content::credential_lines(&note.text).first().copied();
             let action = if !settings.accepts(&note.kind) {
                 Action::Personal {
                     kind: note.kind.clone(),
                 }
+            } else if let Some(line) = credential {
+                Action::Withheld { line }
             } else {
                 let index_line = index_line(&index, note);
                 match held.get(note.rel.as_str()) {
@@ -88,6 +94,11 @@ fn index_line(index: &str, note: &Note) -> String {
     {
         return line.to_string();
     }
+    built_line(note)
+}
+
+/// An index line for `note` from its frontmatter.
+fn built_line(note: &Note) -> String {
     let title = if note.name.is_empty() {
         note.rel.trim_end_matches(".md")
     } else {
@@ -150,11 +161,23 @@ pub(super) fn run(
     )?;
     let indexed = lines_to_add(&steps, &store_dir, store_spec);
     if indexed.is_empty() && copies(&steps) == 0 {
-        put(
-            out,
-            format!("{}\n", style.dim("No project notes to adopt.")).as_bytes(),
-        )?;
+        let held_back = steps
+            .iter()
+            .any(|step| matches!(step.action, Action::Conflict | Action::Withheld { .. }));
+        let text = if held_back {
+            "Nothing copied; the notes marked ! need you first."
+        } else {
+            "No project notes to adopt."
+        };
+        put(out, format!("{}\n", style.dim(text)).as_bytes())?;
         return Ok(0);
+    }
+    if !indexed.is_empty() {
+        let mut text = format!("  {} gains:\n", store_spec.index);
+        for line in &indexed {
+            text.push_str(&format!("    {line}\n"));
+        }
+        put(out, format!("{text}\n").as_bytes())?;
     }
     if request.dry_run {
         put(
@@ -180,15 +203,29 @@ pub(super) fn run(
 fn lines_to_add(steps: &[Step], store_dir: &Path, store_spec: &Spec) -> Vec<String> {
     let current = std::fs::read_to_string(store_dir.join(&store_spec.index)).unwrap_or_default();
     let mut listed = store::links(&current);
+    let arriving: Vec<&str> = steps
+        .iter()
+        .filter(|step| matches!(step.action, Action::Copy { .. } | Action::Held { .. }))
+        .map(|step| step.note.rel.as_str())
+        .collect();
+    let reachable =
+        |link: &String| arriving.contains(&link.as_str()) || store_dir.join(link).is_file();
     let mut lines = Vec::new();
     for step in steps {
         let (Action::Copy { index_line } | Action::Held { index_line }) = &step.action else {
             continue;
         };
-        if !listed.contains(&step.note.rel) {
-            listed.push(step.note.rel.clone());
-            lines.push(index_line.clone());
+        if listed.contains(&step.note.rel) {
+            continue;
         }
+        let line = if store::links(index_line).iter().all(reachable) {
+            index_line.clone()
+        } else {
+            built_line(step.note)
+        };
+        listed.push(step.note.rel.clone());
+        listed.extend(store::links(&line));
+        lines.push(line);
     }
     lines
 }
@@ -254,6 +291,10 @@ fn plan_text(steps: &[Step], settings: &Settings, home: Option<&str>, style: &St
                 "{} {rel} differs from {dir}/{rel} — both kept; merge them by hand",
                 style.yellow("!")
             ),
+            Action::Withheld { line } => format!(
+                "{} {rel} line {line} looks like a credential — remove it, then adopt again",
+                style.yellow("!")
+            ),
             Action::Personal { kind } if kind.is_empty() => {
                 format!(
                     "{} {rel} has no type — stays with {}",
@@ -294,7 +335,7 @@ fn done_text(steps: &[Step], settings: &Settings, home: Option<&str>, style: &St
         .collect();
     if !kept.is_empty() {
         text.push_str(&format!(
-            "\nThe tool's copies are unchanged. Once {}/ is committed, delete them so the\nagent does not load each note twice:\n{}\n",
+            "\nThe tool's copies are unchanged. Once {}/ is committed, delete them and\ntheir lines in the tool's own index so the agent does not load each note twice:\n{}\n",
             settings.dir,
             kept.join("")
         ));

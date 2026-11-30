@@ -33,21 +33,30 @@ impl Settings {
             "" => DEFAULT_DIR.to_string(),
             dir => dir.to_string(),
         };
+        let plain = |text: &str, extra: &[char]| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c) || extra.contains(&c))
+        };
+        let segments: Vec<&str> = dir.split('/').collect();
         if paths::is_absolute(&dir)
-            || dir.starts_with('\\')
-            || dir.split(['/', '\\']).any(|segment| segment == "..")
+            || !plain(&dir, &['/'])
+            || segments.iter().any(|segment| {
+                matches!(*segment, "" | "." | "..") || segment.eq_ignore_ascii_case(".git")
+            })
         {
             return Err(format!(
-                "memory.dir must be a directory inside the project: {raw_dir}"
+                "memory.dir must be a plain folder inside the project (letters, digits, . _ - and /, no ., .. or .git part): {raw_dir}"
             ));
         }
         let index = match yaml_subset::value(config, "memory.index") {
             index if index.is_empty() => DEFAULT_INDEX.to_string(),
             index => index,
         };
-        if index.contains(['/', '\\']) {
+        if !plain(&index, &[]) || index.starts_with('.') {
             return Err(format!(
-                "memory.index must be a file name inside memory.dir: {index}"
+                "memory.index must be a plain file name inside memory.dir: {index}"
             ));
         }
         let types = match yaml_subset::list(config, "memory.types") {
@@ -76,14 +85,10 @@ impl Settings {
     }
 
     /// The `.gitattributes` line that merges parallel additions to the index
-    /// without conflict markers.
+    /// without conflict markers; `from_config` keeps the path free of
+    /// characters a pattern would read specially.
     pub fn gitattributes(&self) -> String {
-        let index = self.index_path();
-        if index.contains(char::is_whitespace) {
-            format!("\"{index}\" merge=union")
-        } else {
-            format!("{index} merge=union")
-        }
+        format!("{} merge=union", self.index_path())
     }
 
     pub fn accepts(&self, kind: &str) -> bool {
@@ -177,19 +182,35 @@ mod tests {
     }
 
     #[test]
-    fn a_store_outside_the_project_is_refused() {
+    fn a_store_outside_the_project_or_with_odd_characters_is_refused() {
         for dir in [
             "/tmp/memory",
             "../shared",
             ".ai/../../x",
             "..\\\\shared",
             "\\\\x",
+            ".",
+            "./notes",
+            ".git/memory",
+            ".GIT/memory",
+            "a//b",
+            "agent notes",
+            "notes*",
+            "[notes]",
         ] {
-            let config = format!("memory:\n  enabled: true\n  dir: {dir}\n");
+            let config = format!("memory:\n  enabled: true\n  dir: \"{dir}\"\n");
             assert!(Settings::from_config(&config).is_err(), "{dir}");
         }
-        let config = "memory:\n  enabled: true\n  index: sub/MEMORY.md\n";
-        assert!(Settings::from_config(config).is_err());
+        for index in ["sub/MEMORY.md", "MEMORY?.md", ".hidden.md", "MY INDEX.md"] {
+            let config = format!("memory:\n  enabled: true\n  index: \"{index}\"\n");
+            assert!(Settings::from_config(&config).is_err(), "{index}");
+        }
+    }
+
+    #[test]
+    fn plain_folders_and_names_are_accepted() {
+        let config = "memory:\n  enabled: true\n  dir: docs/agent-memory_v2.d\n  index: INDEX.md\n";
+        assert!(Settings::from_config(config).unwrap().is_some());
     }
 
     #[test]
@@ -204,16 +225,10 @@ mod tests {
     }
 
     #[test]
-    fn the_gitattributes_line_quotes_a_path_with_spaces() {
+    fn the_gitattributes_line_marks_the_index_for_union_merges() {
         assert_eq!(
             settings().gitattributes(),
             ".ai/memory/MEMORY.md merge=union"
-        );
-        let config = "memory:\n  enabled: true\n  dir: agent notes\n";
-        let spaced = Settings::from_config(config).unwrap().unwrap();
-        assert_eq!(
-            spaced.gitattributes(),
-            "\"agent notes/MEMORY.md\" merge=union"
         );
     }
 

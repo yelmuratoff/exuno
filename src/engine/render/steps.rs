@@ -474,7 +474,11 @@ pub(super) fn sync_memory_step(s: &mut Session, run: &Run, tool: &Tool, dests: &
             .step(&format!("Would point {leaf} at {index} (dry-run)"));
         return Ok(());
     }
-    if !s.ws.is_file(&target) {
+    let written_this_run = s
+        .paths
+        .to_repo_relative(&target)
+        .is_some_and(|rel| s.touched().contains(&rel));
+    if !written_this_run {
         return Ok(());
     }
     let import = tool.value("targets.memory.import");

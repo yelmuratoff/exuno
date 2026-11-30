@@ -275,11 +275,13 @@ memory:
   types: [project, reference]  # default
 ```
 
+`dir` is a folder inside the project made of letters, digits, `.`, `_`, `-` and `/`, with no `.`, `..` or `.git` part, and `index` is a plain file name in it.
+
 With it on, every sync appends a "Project Memory" section to each tool's agents file (Zed, which has none, gets it in its merged `.rules`). The section tells the agent to read `.ai/memory/MEMORY.md` when a task starts, to save project facts there as one file per note with `name`, `description`, and `type` frontmatter plus a line in the index, and to keep personal notes (the user's preferences, corrections to how it works) in its own memory. Claude Code also gets `@.ai/memory/MEMORY.md` at the end of `CLAUDE.md`, so it loads the index at session start. Agents write the notes and you commit `.ai/memory/` like code, so a note reaches the team through review. Sync never writes there, and `adopt` leaves the generated section out of `AGENTS.md`.
 
 The store stays the one place project notes live. Sync keeps `.ai/memory/MEMORY.md merge=union` in a managed block of `.gitattributes`, so two branches that each add a note merge without a conflict: git keeps the index lines from both sides, in no fixed order. `gitignore.update: false` leaves `.gitattributes` alone as well. In Claude Code the guard hook refuses a `project` or `reference` note written to Claude's own memory of this project and names the store path to use instead; personal notes still go through. The hook works out that path on macOS and Linux; on Windows it lets these writes through.
 
-[`exuno memory`](commands.md#memory) reads the store as the `project` row next to the tools' stores, so `memory check` holds it to `memory.types` and to the smallest index limit of the tools that load it, and `doctor` counts it in its Memory section. `exuno memory adopt` copies this project's notes of an accepted type from the tools' stores into it.
+[`exuno memory`](commands.md#memory) reads the store as the `project` row next to the tools' stores, so `memory check` holds it to `memory.types` and its index, and `doctor` counts it in its Memory section. Its index has no size limit, since Claude Code loads an imported file whole. `exuno memory adopt` copies this project's notes of an accepted type from the tools' stores into it.
 
 A tool's YAML adds its part under `targets.memory`:
 

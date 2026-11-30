@@ -74,13 +74,28 @@ memory_setting() {
     ' "$config"
 }
 
-# Claude Code keys the store by the main worktree of the repository
-# (https://code.claude.com/docs/en/memory).
-repo_dir=$project_dir
-common_dir=$(git -C "$project_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
-    && repo_dir=$(dirname "$common_dir")
-canonical_dir=$(cd "$repo_dir" 2>/dev/null && pwd -P) || canonical_dir=$repo_dir
-slug=$(printf '%s' "$canonical_dir" | sed 's/[^A-Za-z0-9]/-/g')
+# project_slug: Claude Code's name for this project's store, from the
+# repository's main worktree (https://code.claude.com/docs/en/memory).
+project_slug() {
+    repo_dir=$project_dir
+    common_dir=$(git -C "$project_dir" rev-parse --git-common-dir 2>/dev/null) || common_dir=
+    case "$common_dir" in
+        '' | /*) ;;
+        *) common_dir="$project_dir/$common_dir" ;;
+    esac
+    if [ -n "$common_dir" ] && [ "$(basename "$common_dir")" = ".git" ]; then
+        repo_dir=$(dirname "$common_dir")
+    elif [ -n "$common_dir" ]; then
+        repo_dir=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) || repo_dir=$project_dir
+    fi
+    canonical_dir=$(cd "$repo_dir" 2>/dev/null && pwd -P) || canonical_dir=$repo_dir
+    printf '%s' "$canonical_dir" | sed 's/[^A-Za-z0-9]/-/g'
+}
+
+slug=
+case "$file_path" in
+    */projects/*/memory/*.md) slug=$(project_slug) ;;
+esac
 case "$file_path" in
     */projects/"$slug"/memory/*.md)
         if [ "$(memory_setting enabled)" = "true" ]; then

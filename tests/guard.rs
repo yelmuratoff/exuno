@@ -102,7 +102,11 @@ fn write_note_with(project: &Project, path: &str, content: &str, env: &[(&str, S
         command.env(key, value);
     }
     let mut child = command.spawn().unwrap();
-    let _ = child.stdin.take().unwrap().write_all(payload.as_bytes());
+    match child.stdin.take().unwrap().write_all(payload.as_bytes()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        Err(e) => panic!("writing the hook payload: {e}"),
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -226,6 +230,19 @@ fn guard_reads_the_type_from_frontmatter_not_the_body() {
         write_note_with(&project, &note, content, &[]).status.code(),
         Some(0)
     );
+}
+
+#[test]
+fn guard_names_the_main_worktree_store_from_a_linked_worktree() {
+    let project = synced_project();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "base"]);
+    project.git(&["worktree", "add", "-q", "linked"]);
+    let note = format!("{}/plan.md", claude_memory(&project, project.path()));
+    let content = "---\\nname: plan\\ntype: project\\n---\\n";
+    let env = [("CLAUDE_PROJECT_DIR", path_str(&project.join("linked")))];
+    let output = write_note_with(&project, &note, content, &env);
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]

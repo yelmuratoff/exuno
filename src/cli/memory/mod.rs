@@ -332,8 +332,7 @@ fn find(root: &str, env: &Env, all: bool, err: &mut dyn Write) -> Result<Found, 
         Ok(None) => {}
         Ok(Some(settings)) => match settings.store_dir(&Paths::on_disk(root)) {
             Ok(dir) => {
-                let spec = Spec::project_store(&settings, PathBuf::from(dir), &specs);
-                specs.push(spec);
+                specs.push(Spec::project_store(&settings, PathBuf::from(dir)));
             }
             Err(message) => put(err, format!("Warning: {message}\n").as_bytes())?,
         },

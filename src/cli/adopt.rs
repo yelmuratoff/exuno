@@ -740,6 +740,19 @@ fn hash(path: &str) -> Option<String> {
     template_manifest::hash(Path::new(path))
 }
 
+/// The digest of what adopting `found` writes into its source.
+fn adopted_digest(found: &Adoption) -> Option<String> {
+    let bytes = std::fs::read(&found.dest_abs).ok()?;
+    let own = memory::without_agents_block(&bytes, &found.generated_tail);
+    Some(manifest::sha256_hex(&own))
+}
+
+fn source_digest(found: &Adoption) -> Option<String> {
+    std::fs::read(&found.source_abs)
+        .ok()
+        .map(|bytes| manifest::sha256_hex(&bytes))
+}
+
 /// `cp <dest> <source>` after `ensure_dir`: an existing source keeps its mode,
 /// a new one takes the destination's mode under the umask.
 pub(crate) fn copy_into_source(found: &Adoption) -> Result<(), Error> {
@@ -954,7 +967,10 @@ fn adopt_one(
         return Ok(1);
     };
     let source_exists = Path::new(&found.source_abs).is_file();
-    if source_exists && hash(&found.source_abs).as_deref() == Some(current.as_str()) {
+    if source_exists
+        && source_digest(&found).is_some()
+        && source_digest(&found) == adopted_digest(&found)
+    {
         put(
             run.out,
             format!(
@@ -1153,12 +1169,22 @@ fn plan_all(run: &mut Run, resolver: &mut Resolver, manifest: &Manifest) -> Resu
             },
         }
     }
+    let adopted: Vec<Option<String>> = planned
+        .iter()
+        .map(|(found, current)| {
+            if found.keyed {
+                Some(current.clone())
+            } else {
+                adopted_digest(found)
+            }
+        })
+        .collect();
     let unshared: Vec<bool> = planned
         .iter()
         .enumerate()
-        .map(|(i, (found, current))| {
-            !planned.iter().enumerate().any(|(j, (other, other_hash))| {
-                i != j && found.source_abs == other.source_abs && current != other_hash
+        .map(|(i, (found, _))| {
+            !planned.iter().enumerate().any(|(j, (other, _))| {
+                i != j && found.source_abs == other.source_abs && adopted[i] != adopted[j]
             })
         })
         .collect();
