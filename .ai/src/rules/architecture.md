@@ -31,6 +31,7 @@ src/config/                    → what a project and the engine declare:
   memory.rs                                        the project memory store and the section sync adds to agents files.
   skill_metadata.rs / skill_cards.rs / skill_source.rs  `SKILL.md` frontmatter, the skill-card TSV, the pinned Git blob behind a card.
   command_surfaces.rs                              what a source has a tool run: MCP commands, hooks, skill scripts.
+  names.rs / leftovers.rs                          the `agentsync`/`exuno` spellings kept until 1.0, and what a project still has to rename.
 src/engine/                    → the render:
   render/ / session.rs                             sync and check orchestration: prepare, per-tool passes, steps, checkpoint.
   overlay.rs / workspace.rs                        source overlays, the virtual file tree.
@@ -38,12 +39,14 @@ src/engine/                    → the render:
   rules.rs / convert.rs / opencode_json.rs         rule headers and merges, target format conversion and composition.
   codex_toml.rs                                    MCP servers composed into Codex's `config.toml`.
   keyed.rs / toml_keys.rs / json_keys.rs           owned-key merges into a settings file another program writes.
-  filters.rs / gitignore.rs                        include/exclude matching, the managed `.gitignore` block.
+  filters.rs / gitignore.rs                        include/exclude matching, the managed `.gitignore` and `.gitattributes` blocks.
+  manifests.rs                                     the `manifests` target: template files rendered below a tool's dest.
+  frontmatter.rs / skill_tree.rs                   leading frontmatter keys read and filtered byte for byte; skills found below category folders.
 src/transaction/               → what makes a mutating run restorable:
   backup.rs / witness.rs / manifest.rs             transactions, post-operation witnesses, ownership, and drift.
   interrupt.rs                                     signal traps a transaction arms.
   lock.rs                                          the project lock, and recovery of a run that died mid-write.
-src/output/                    → log.rs / style.rs / prompts.rs / changelog.rs: engine log voice, command colours, terminal prompts, changelog rendering.
+src/output/                    → log.rs / style.rs / prompts.rs / changelog.rs / help.rs: engine log voice, command colours, terminal prompts, changelog rendering, the shared `--help` layout.
 src/paths.rs / text.rs         → containment, drive-aware `/`-separated paths; byte-level line and whitespace handling.
 src/zip.rs                     → ZIP read and deterministic write for `.skill` packages and `.zip` imports.
 src/remote.rs                  → a `.ai/` fetched from a git remote: URL and web-link parsing, ref resolution, shallow sparse fetch.
