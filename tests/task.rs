@@ -123,6 +123,7 @@ fn a_failure_prints_one_error_line_and_exits_with_its_status() {
 fn usage_errors_exit_2() {
     for args in [
         vec!["bogus"],
+        vec!["--nope"],
         vec!["context-usage"],
         vec!["context-usage", "--nope"],
         vec!["context-usage", "--transcript"],
@@ -135,6 +136,9 @@ fn usage_errors_exit_2() {
             stderr(&output)
         );
     }
+    let output = task().arg("--nope").output().unwrap();
+    assert_eq!(stdout(&output), "");
+    assert_eq!(stderr(&output), "Error: usage: unknown option: --nope\n");
 }
 
 #[test]

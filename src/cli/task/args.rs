@@ -115,6 +115,9 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
     let bundle = take_one(&mut options, "--bundle").map(PathBuf::from);
     let cwd = take_one(&mut options, "--cwd").map(PathBuf::from);
     let Some((command, rest)) = words.split_first() else {
+        if let Some((name, _)) = options.first() {
+            return Err(usage(format!("unknown option: {name}")));
+        }
         return Ok(Parsed::help());
     };
     let action = match command.as_str() {
@@ -636,6 +639,7 @@ mod tests {
     #[test]
     fn usage_errors_name_the_problem() {
         assert_eq!(refused(&["bogus"]), "unknown command: bogus");
+        assert_eq!(refused(&["--nope"]), "unknown option: --nope");
         assert_eq!(
             refused(&["context-usage"]),
             "context-usage needs --transcript"
