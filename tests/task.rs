@@ -2904,3 +2904,64 @@ fn hook_stop_nudge_on_an_owned_bundle_skips_another_session() {
     assert!(!text.contains("Task bundle "), "{text}");
     assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
 }
+
+fn top_level_keys(state_json: &str) -> Vec<String> {
+    state_json
+        .lines()
+        .filter(|line| line.starts_with("  \""))
+        .map(|line| line[3..].split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_bundle_written_by_agent_task_0_2_0_is_continued_without_migration() {
+    let repo = temp_repo();
+    git_in(repo.path(), &["checkout", "--quiet", "-b", "feat/demo"]);
+    let dir = repo.join(".agent-work/ai-task--20261201T100000Z--demo--0a1b2c3d");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["state.json", "journal.jsonl", "plan.md", "spec.md"] {
+        fs::copy(fixture("bundle-0.2.0").join(name), dir.join(name)).unwrap();
+    }
+    fs::write(repo.join(".agent-work/.gitignore"), "*\n").unwrap();
+    let before = fs::read_to_string(dir.join("state.json")).unwrap();
+    let journal_before = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    assert_eq!(
+        git_hash(repo.path(), &dir.join("plan.md")),
+        "e9e290ce88805c5338fc2453b16a016c051eb667"
+    );
+
+    let output = run(&dir, &["status"]);
+    assert_eq!(
+        stdout(&output),
+        "ai-task--20261201T100000Z--demo--0a1b2c3d\texecuting\t2\n",
+        "{}",
+        stderr(&output)
+    );
+    assert!(resume_text(&dir).contains("\nCurrent task: 2 — Second\n"));
+    assert_eq!(fs::read_to_string(dir.join("state.json")).unwrap(), before);
+
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    let after = fs::read_to_string(dir.join("state.json")).unwrap();
+    assert_eq!(top_level_keys(&after), top_level_keys(&before));
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["version"], 10);
+    assert_eq!(state["last_verify"]["exit_code"], 0);
+    assert_eq!(
+        state["tasks"][0]["commit"],
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+    assert_eq!(state["sessions"], serde_json::json!(["s-old"]));
+    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    assert!(journal.starts_with(&journal_before));
+    assert!(
+        journal[journal_before.len()..].starts_with("{\"cmd\":\"verify\",\"detail\":{"),
+        "{journal}"
+    );
+
+    assert_eq!(run(&dir, &["done", "2"]).status.code(), Some(0));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+    assert_eq!(stdout(&run(&dir, &["approve", "push"])), "done\n");
+}
