@@ -3,6 +3,9 @@
 use std::io::Write;
 use std::path::Path;
 
+pub mod clock;
+pub mod phase;
+pub mod state;
 pub mod transcript;
 
 pub const API_VERSION: &str = "exuno-task/v1";
