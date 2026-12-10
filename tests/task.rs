@@ -5,9 +5,10 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use assert_cmd::Command;
+use common::Project;
 use serde_json::Value;
 
 const SESSION_VARS: [&str; 3] = [
@@ -264,4 +265,322 @@ fn context_usage_reads_only_tail_of_large_file() {
             "took {elapsed:?} in a debug build"
         );
     }
+}
+
+/// A verify command both `sh -c` and `cmd /C` run and pass.
+const PASS: &str = "exit 0";
+
+/// A repository on `main` with one commit.
+fn temp_repo() -> Project {
+    let repo = Project::empty();
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    repo.write("README.md", "demo\n");
+    repo.git(&["add", "README.md"]);
+    repo.git(&["commit", "--quiet", "-m", "initial"]);
+    repo
+}
+
+/// `task init` in `repo`; the bundle directory as the command printed it.
+fn bundle(repo: &Project, slug: &str) -> PathBuf {
+    let output = task()
+        .args(["init", "--slug", slug, "--verify", PASS, "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    PathBuf::from(stdout(&output).trim())
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    task().args(args).arg("--bundle").arg(dir).output().unwrap()
+}
+
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let absent = std::env::temp_dir().join("agentsync-tests-absent-gitconfig");
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", &absent)
+        .env("GIT_CONFIG_SYSTEM", &absent)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Non-empty and all ASCII digits.
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `YYYYMMDDTHHMMSSZ`.
+fn is_stamp(text: &str) -> bool {
+    text.len() == 16
+        && digits(&text[..8])
+        && &text[8..9] == "T"
+        && digits(&text[9..15])
+        && &text[15..] == "Z"
+}
+
+#[test]
+fn init_creates_bundle_with_planning_state() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "demo-task");
+
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    let parts: Vec<&str> = name.split("--").collect();
+    assert_eq!(parts.len(), 4, "bad bundle name {name}");
+    assert_eq!(parts[0], "ai-task");
+    assert!(is_stamp(parts[1]), "bad bundle name {name}");
+    assert_eq!(parts[2], "demo-task");
+    assert!(
+        parts[3].len() == 8
+            && parts[3]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "bad bundle name {name}"
+    );
+    assert_eq!(
+        dir.parent().unwrap().canonicalize().unwrap(),
+        repo.path().join(".agent-work").canonicalize().unwrap()
+    );
+
+    let spec = fs::read_to_string(dir.join("spec.md")).unwrap();
+    assert!(spec.starts_with("# demo-task\n"));
+    assert!(spec.contains("## Goal"));
+    let plan = fs::read_to_string(dir.join("plan.md")).unwrap();
+    assert!(plan.starts_with("# demo-task plan\n"));
+    assert!(dir.join(".last-active").is_file());
+
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["schema_version"], 1);
+    assert_eq!(state["version"], 1);
+    assert_eq!(state["phase"], "planning");
+    assert_eq!(state["slug"], "demo-task");
+    assert_eq!(state["verify_command"], PASS);
+    assert_eq!(state["handoff_threshold_tokens"], 220000);
+    assert!(name.ends_with(state["id"].as_str().unwrap()));
+
+    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 1);
+    let entry: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(entry["cmd"], "init");
+    assert_eq!(entry["to"], "planning");
+    assert!(entry["from"].is_null());
+    assert!(entry["task"].is_null());
+    let ts = entry["ts"].as_str().unwrap();
+    assert_eq!(ts.len(), 20);
+    assert!(exuno::task::clock::parse_rfc3339(ts).is_some(), "{ts}");
+}
+
+#[test]
+fn init_ignores_the_bundle_directory_in_git() {
+    let repo = temp_repo();
+    let _dir = bundle(&repo, "ignored-dir");
+    let ignore = repo.path().join(".agent-work").join(".gitignore");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+    assert_eq!(
+        git_in(
+            repo.path(),
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    fs::write(&ignore, "*\n!keep.md\n").unwrap();
+    let _second = bundle(&repo, "second-dir");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n!keep.md\n");
+}
+
+#[test]
+fn init_refuses_outside_git_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = task()
+        .args(["init", "--slug", "demo", "--verify", PASS, "--cwd"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+}
+
+#[test]
+fn init_rejects_invalid_slug() {
+    let repo = temp_repo();
+    for slug in ["Bad Slug", "a--b", "-a", ""] {
+        let output = task()
+            .args(["init", "--slug", slug, "--verify", PASS, "--cwd"])
+            .arg(repo.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{slug:?}");
+    }
+}
+
+#[test]
+fn status_json_envelope() {
+    let repo = temp_repo();
+    bundle(&repo, "demo");
+
+    let output = task()
+        .args(["status", "--json", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["apiVersion"], "exuno-task/v1");
+    assert_eq!(envelope["type"], "status");
+    let bundles = envelope["data"]["bundles"].as_array().unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(bundles[0]["phase"], "planning");
+    assert_eq!(bundles[0]["slug"], "demo");
+}
+
+#[test]
+fn status_lists_all_active_bundles_newest_first() {
+    let repo = temp_repo();
+    let recent = bundle(&repo, "recent");
+    let stale = bundle(&repo, "stale");
+    let now = SystemTime::now();
+    fs::File::options()
+        .write(true)
+        .open(recent.join(".last-active"))
+        .unwrap()
+        .set_modified(now)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(stale.join(".last-active"))
+        .unwrap()
+        .set_modified(now - Duration::from_secs(3600))
+        .unwrap();
+
+    let output = task()
+        .args(["status", "--json", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let slugs: Vec<&str> = envelope["data"]["bundles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(slugs, ["recent", "stale"]);
+}
+
+#[test]
+fn status_with_explicit_bundle_shows_only_it() {
+    let repo = temp_repo();
+    let first = bundle(&repo, "first");
+    bundle(&repo, "second");
+
+    let output = task()
+        .args(["status", "--json", "--bundle"])
+        .arg(&first)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let bundles = envelope["data"]["bundles"].as_array().unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(bundles[0]["slug"], "first");
+}
+
+#[test]
+fn status_skips_corrupt_bundle_and_names_it_on_stderr() {
+    let repo = temp_repo();
+    bundle(&repo, "healthy");
+    let broken = bundle(&repo, "broken");
+    fs::write(broken.join("state.json"), "{garbage").unwrap();
+
+    let output = task()
+        .args(["status", "--json", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let bundles = envelope["data"]["bundles"].as_array().unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(bundles[0]["slug"], "healthy");
+    let warned = stderr(&output);
+    assert!(warned.contains("warning: skipping"), "{warned}");
+    assert!(
+        warned.contains(broken.file_name().unwrap().to_str().unwrap()),
+        "{warned}"
+    );
+}
+
+#[test]
+fn status_without_bundle_dir_exits_6() {
+    let repo = temp_repo();
+    let output = task()
+        .args(["status", "--bundle"])
+        .arg(repo.path().join("missing"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+}
+
+#[test]
+fn state_with_the_placeholder_verify_record_still_loads() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "legacy-verify");
+    let mut state = read_json(&dir.join("state.json"));
+    state["last_verify"] = serde_json::json!({
+        "command": "true", "exit_code": 0, "fingerprint": "x", "ran_at": "2026-01-01T00:00:00Z"
+    });
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    assert!(run(&dir, &["status"]).status.success());
+}
+
+#[test]
+fn status_reads_the_working_directory_when_cwd_is_not_given() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "here");
+    fs::create_dir(repo.join("sub")).unwrap();
+    let output = task()
+        .arg("status")
+        .current_dir(repo.join("sub"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "{}\tplanning\t-\n",
+            dir.file_name().unwrap().to_str().unwrap()
+        )
+    );
+}
+
+#[test]
+fn init_prints_the_bundle_path_with_forward_slashes() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "slashes");
+    let printed = dir.to_str().unwrap();
+    assert!(!printed.contains('\\'), "{printed}");
+    assert!(
+        printed.ends_with(&format!(
+            "/.agent-work/{}",
+            dir.file_name().unwrap().to_str().unwrap()
+        )),
+        "{printed}"
+    );
+    assert_eq!(
+        read_json(&dir.join("state.json"))["id"]
+            .as_str()
+            .unwrap()
+            .len(),
+        8
+    );
 }

@@ -3,13 +3,20 @@
 use std::io::Write;
 use std::path::Path;
 
+pub mod bundle;
 pub mod clock;
+pub mod lifecycle;
 pub mod phase;
 pub mod plan;
 pub mod state;
 pub mod transcript;
 
 pub const API_VERSION: &str = "exuno-task/v1";
+
+/// One warning line; a failed write is ignored.
+pub(crate) fn warn(to: &mut dyn Write, line: &str) {
+    let _ = writeln!(to, "{line}");
+}
 
 /// The result of a command: a payload for `--json` and its text rendering.
 pub struct Output {

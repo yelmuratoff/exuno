@@ -16,6 +16,8 @@ pub(super) struct Parsed {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Help,
+    Init { slug: String, verify: String },
+    Status,
     ContextUsage { transcript: PathBuf },
 }
 
@@ -77,6 +79,19 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         return Ok(Parsed::help());
     };
     let action = match command.as_str() {
+        "init" => {
+            let slug = take_one(&mut options, "--slug");
+            let verify = take_one(&mut options, "--verify");
+            reject_leftovers(command, &options, rest)?;
+            Action::Init {
+                slug: slug.ok_or_else(|| usage("init needs --slug"))?,
+                verify: verify.ok_or_else(|| usage("init needs --verify"))?,
+            }
+        }
+        "status" => {
+            reject_leftovers(command, &options, rest)?;
+            Action::Status
+        }
         "context-usage" => {
             let transcript = take_one(&mut options, "--transcript");
             reject_leftovers(command, &options, rest)?;
@@ -250,6 +265,33 @@ mod tests {
                 transcript: PathBuf::from("--help")
             }
         );
+    }
+
+    #[test]
+    fn init_needs_both_options() {
+        assert_eq!(refused(&["init", "--slug", "a"]), "init needs --verify");
+        assert_eq!(refused(&["init", "--verify", "x"]), "init needs --slug");
+        let parsed = parse(&words(&[
+            "init", "--slug", "a", "--verify", "exit 0", "--cwd", "/r",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::Init {
+                slug: "a".to_owned(),
+                verify: "exit 0".to_owned()
+            }
+        );
+        assert_eq!(parsed.cwd, Some(PathBuf::from("/r")));
+    }
+
+    #[test]
+    fn a_command_without_options_refuses_one() {
+        assert_eq!(
+            refused(&["status", "--reason", "x"]),
+            "unknown option for status: --reason"
+        );
+        assert_eq!(refused(&["status", "extra"]), "unexpected argument: extra");
     }
 
     #[test]

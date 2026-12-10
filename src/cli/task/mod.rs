@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
-use crate::task::{API_VERSION, Call, Output, transcript};
+use crate::task::{API_VERSION, Call, Output, lifecycle, transcript};
 
 use super::put;
 
@@ -119,9 +119,11 @@ pub fn run(
     Ok(output.code)
 }
 
-fn execute(action: Action, _call: &mut Call) -> Result<Output, Error> {
+fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
     match action {
         Action::Help => unreachable!("run prints the help before it executes anything"),
+        Action::Init { slug, verify } => lifecycle::init(call, &slug, &verify),
+        Action::Status => lifecycle::status(call),
         Action::ContextUsage { transcript: file } => transcript::command(&file),
     }
 }
