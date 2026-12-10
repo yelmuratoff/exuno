@@ -12,6 +12,7 @@ pub mod host;
 pub mod lifecycle;
 pub mod phase;
 pub mod plan;
+pub mod push;
 pub mod resume;
 pub mod shell;
 pub mod state;

@@ -53,7 +53,7 @@ src/task/                      → the task lifecycle behind `exuno task`; `src/
   fingerprint.rs / verify.rs / checkpoint.rs       the working-tree digest, `verify` and `done`, the per-task commit.
   shell.rs                                         the one platform boundary: the verify shell and the end of its process tree.
   resume.rs / transcript.rs / hook.rs              the resume context, the context size a transcript last recorded, host hook text and decisions.
-  host.rs                                          a host's hook payload from stdin and the response JSON that host expects.
+  host.rs / push.rs                                a host's hook payload from stdin and the response JSON that host expects; `git push` in a command line and the directory it runs in.
 src/output/                    → log.rs / style.rs / prompts.rs / changelog.rs / help.rs: engine log voice, command colours, terminal prompts, changelog rendering, the shared `--help` layout.
 src/paths.rs / text.rs         → containment, drive-aware `/`-separated paths; byte-level line and whitespace handling.
 src/zip.rs                     → ZIP read and deterministic write for `.skill` packages and `.zip` imports.
