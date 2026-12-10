@@ -1848,3 +1848,352 @@ fn lifecycle_commands_record_the_calling_session() {
     assert_eq!(state["sessions"], serde_json::json!(["s-two"]));
     assert_eq!(last_journal(&dir)["cmd"], "approve-push");
 }
+
+fn feature_bundle(repo: &Project, slug: &str) -> PathBuf {
+    git_in(repo.path(), &["checkout", "-q", "-b", "feat/demo"]);
+    verified_bundle(repo, slug, PASS)
+}
+
+fn checkpoint(dir: &Path, id: &str, paths: &[&str]) -> Output {
+    let mut args = vec!["checkpoint", "--task", id, "--message", "Add the thing"];
+    args.push("--paths");
+    args.extend_from_slice(paths);
+    run(dir, &args)
+}
+
+#[test]
+fn checkpoint_refuses_main_branch() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "cmain", PASS);
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    done_task(&dir, "1");
+    let before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+
+    let output = checkpoint(&dir, "1", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(3));
+    let err = stderr(&output);
+    assert!(
+        err.contains("main") && err.contains("feature branch"),
+        "{err}"
+    );
+    assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), before);
+
+    git_in(repo.path(), &["checkout", "-q", "-b", "master"]);
+    git_in(repo.path(), &["branch", "-q", "-D", "main"]);
+    let output = checkpoint(&dir, "1", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("master"));
+}
+
+#[test]
+fn checkpoint_refuses_detached_head() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "cdetached", PASS);
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    done_task(&dir, "1");
+    git_in(repo.path(), &["checkout", "-q", "--detach"]);
+    let output = checkpoint(&dir, "1", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("detached"), "{}", stderr(&output));
+}
+
+#[test]
+fn checkpoint_commits_only_named_paths() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "conly");
+    fs::write(repo.path().join("unrelated.txt"), "u\n").unwrap();
+    git_in(repo.path(), &["add", "unrelated.txt"]);
+    fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/a.txt"), "a\n").unwrap();
+    fs::write(repo.path().join("README.md"), "changed\n").unwrap();
+    done_task(&dir, "1");
+
+    let output = checkpoint(&dir, "1", &["src", "README.md"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let head = git_in(repo.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(stdout(&output).trim(), head);
+
+    let shown = git_in(
+        repo.path(),
+        &["show", "--name-only", "--format=%s%n%b", "HEAD"],
+    );
+    let lines: Vec<&str> = shown.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, ["Add the thing", "README.md", "src/a.txt"]);
+    assert_eq!(
+        git_in(repo.path(), &["diff", "--cached", "--name-only"]),
+        "unrelated.txt"
+    );
+
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["tasks"][0]["commit"], head.as_str());
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "checkpoint");
+    assert_eq!(entry["task"], "1");
+    assert_eq!(entry["detail"]["sha"], head.as_str());
+}
+
+#[test]
+fn checkpoint_stages_deletions_of_named_paths() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cdel");
+    fs::remove_file(repo.path().join("README.md")).unwrap();
+    done_task(&dir, "1");
+    let output = checkpoint(&dir, "1", &["README.md"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        git_in(repo.path(), &["show", "--name-status", "--format=", "HEAD"]),
+        "D\tREADME.md"
+    );
+}
+
+#[test]
+fn checkpoint_before_done_exits_2() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cundone");
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    let output = checkpoint(&dir, "1", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("task 1 is not done; run `exuno task done 1` first"),
+        "{}",
+        stderr(&output)
+    );
+    let output = checkpoint(&dir, "9", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn checkpoint_rejects_bundle_and_outside_paths() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cpaths");
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    done_task(&dir, "1");
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("o.txt"), "o\n").unwrap();
+    let outside_file = outside.path().join("o.txt");
+    for path in [
+        ".agent-work/x.txt",
+        "./.agent-work",
+        "../outside.txt",
+        "src/../../outside.txt",
+        ".",
+        outside_file.to_str().unwrap(),
+    ] {
+        let output = checkpoint(&dir, "1", &["a.txt", path]);
+        assert_eq!(output.status.code(), Some(2), "{path}: {}", stderr(&output));
+    }
+    let bundle_file = dir.join("spec.md");
+    let output = checkpoint(&dir, "1", &[bundle_file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(git_in(repo.path(), &["log", "--format=%s"]), "initial");
+}
+
+#[test]
+fn checkpoint_without_paths_exits_2() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cnopaths");
+    done_task(&dir, "1");
+    let output = run(&dir, &["checkpoint", "--task", "1", "--message", "m"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("checkpoint needs --paths"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn checkpoint_without_changes_records_head_and_exits_0() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cnothing");
+    fs::write(repo.path().join("other.txt"), "unrelated\n").unwrap();
+    done_task(&dir, "1");
+    let head = git_in(repo.path(), &["rev-parse", "HEAD"]);
+
+    let output = checkpoint(&dir, "1", &["README.md"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), format!("{head}\n"));
+    assert_eq!(
+        stderr(&output),
+        format!("no changes in the named paths; recorded HEAD {head}\n")
+    );
+    assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git_in(repo.path(), &["status", "--porcelain"]),
+        "?? other.txt"
+    );
+    assert_eq!(
+        read_json(&dir.join("state.json"))["tasks"][0]["commit"],
+        head
+    );
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "checkpoint");
+    assert_eq!(entry["task"], "1");
+    assert_eq!(entry["detail"]["sha"], head);
+    assert_eq!(entry["detail"]["result"], "no changes");
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Run \"exuno task next\"."
+    );
+}
+
+#[test]
+fn checkpoint_commits_a_change_that_is_only_staged() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cstaged");
+    fs::write(repo.path().join("README.md"), "changed\n").unwrap();
+    git_in(repo.path(), &["add", "README.md"]);
+    done_task(&dir, "1");
+    let before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+
+    let output = checkpoint(&dir, "1", &["README.md"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let after = git_in(repo.path(), &["rev-parse", "HEAD"]);
+    assert_ne!(after, before);
+    assert_eq!(stdout(&output), format!("{after}\n"));
+    assert_eq!(stderr(&output), "");
+    assert!(last_journal(&dir)["detail"]["result"].is_null());
+}
+
+#[test]
+fn checkpoint_with_an_unknown_path_exits_1() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cunknown");
+    done_task(&dir, "1");
+    let output = checkpoint(&dir, "1", &["missing.txt"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("missing.txt"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(read_json(&dir.join("state.json"))["tasks"][0]["commit"].is_null());
+}
+
+#[test]
+fn checkpoint_passes_hook_failure_through() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "chook");
+    let hook = repo.path().join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\necho hook-says-no >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    common::chmod(&hook, 0o755);
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    done_task(&dir, "1");
+    let output = checkpoint(&dir, "1", &["a.txt"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("hook-says-no"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("git restore --staged -- a.txt"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(read_json(&dir.join("state.json"))["tasks"][0]["commit"].is_null());
+}
+
+#[test]
+fn checkpoint_allowed_after_the_last_done_and_not_in_planning() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "clast");
+    done_task(&dir, "1");
+    assert!(run(&dir, &["next"]).status.success());
+    fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    done_task(&dir, "2");
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+    let output = checkpoint(&dir, "2", &["b.txt"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let planning = bundle(&repo, "cplanning");
+    let output = checkpoint(&planning, "1", &["b.txt"]);
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn resume_context_names_next_command_per_phase() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "rphases");
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Finish spec.md and plan.md, then run \"exuno task submit-plan\"."
+    );
+
+    fs::write(dir.join("plan.md"), PLAN).unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Ask the user to approve plan.md, then run \"exuno task approve plan\"."
+    );
+
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Run \"exuno task next\"."
+    );
+
+    set_verify(&dir, PASS);
+    assert!(run(&dir, &["next"]).status.success());
+    let text = resume_text(&dir);
+    assert_eq!(
+        last_line(&text),
+        "Next: Continue task 1: implement it, run \"exuno task verify\", then \"exuno task done 1\" and \"exuno task checkpoint\"."
+    );
+    assert!(text.contains("\nCurrent task: 1 — First\n"), "{text}");
+    assert!(text.contains("\nProgress: 0/2 tasks done\n"), "{text}");
+    assert!(text.contains("\nPhase: executing\n"), "{text}");
+
+    let blocked = run(&dir, &["block", "--reason", "waiting on the API key"]);
+    assert!(blocked.status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Blocked: waiting on the API key. Resolve it with the user, then run \"exuno task resume\"."
+    );
+    assert!(run(&dir, &["resume"]).status.success());
+
+    git_in(repo.path(), &["checkout", "-q", "-b", "feat/next"]);
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    done_task(&dir, "1");
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+    );
+    assert!(checkpoint(&dir, "1", &["a.txt"]).status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Run \"exuno task next\"."
+    );
+
+    assert!(run(&dir, &["next"]).status.success());
+    fs::write(repo.path().join("b.txt"), "b\n").unwrap();
+    done_task(&dir, "2");
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 2: exuno task checkpoint --task 2 --message \"Second\" --paths <files task 2 changed>"
+    );
+    assert!(checkpoint(&dir, "2", &["b.txt"]).status.success());
+    let review = format!("{}/final-review.md", common::canonical_engine_path(&dir));
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        format!(
+            "Next: Run the whole-branch final review (long-task skill, section 4, step 1), save its verdict to {review}, then fix its findings."
+        )
+    );
+    fs::write(&review, "Verdict: ready\n").unwrap();
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        format!(
+            "Next: Finish any open findings in {review}. Then run the verify command yourself, because \"exuno task verify\" exits 3 in this phase: {PASS}. After it passes, checkpoint any uncommitted fixes with exuno task checkpoint --task 2 --message \"<subject>\" --paths <changed paths>, then name the branch, the commits and the passing verify run, get the user's approval, and run \"exuno task approve push\"."
+        )
+    );
+    assert!(run(&dir, &["approve", "push"]).status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: This task bundle is done."
+    );
+}

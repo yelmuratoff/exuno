@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::Path;
 
 pub mod bundle;
+pub mod checkpoint;
 pub mod clock;
 pub mod fingerprint;
 pub mod lifecycle;

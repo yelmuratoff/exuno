@@ -16,19 +16,37 @@ pub(super) struct Parsed {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Help,
-    Init { slug: String, verify: String },
+    Init {
+        slug: String,
+        verify: String,
+    },
     Status,
     SubmitPlan,
     ApprovePlan,
     ApprovePush,
     Next,
-    Verify { timeout: u64 },
-    Done { id: String },
-    Block { reason: String },
+    Verify {
+        timeout: u64,
+    },
+    Done {
+        id: String,
+    },
+    Checkpoint {
+        task: String,
+        message: String,
+        paths: Vec<PathBuf>,
+    },
+    Block {
+        reason: String,
+    },
     Resume,
-    Abandon { reason: String },
+    Abandon {
+        reason: String,
+    },
     ResumeContext,
-    ContextUsage { transcript: PathBuf },
+    ContextUsage {
+        transcript: PathBuf,
+    },
 }
 
 const DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 1200;
@@ -143,6 +161,21 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
             reject_leftovers(command, &options, extra)?;
             Action::Done { id: id.clone() }
         }
+        "checkpoint" => {
+            let task = take_one(&mut options, "--task");
+            let message = take_one(&mut options, "--message");
+            let paths = take_many(&mut options, "--paths");
+            reject_leftovers(command, &options, rest)?;
+            Action::Checkpoint {
+                task: task.ok_or_else(|| usage("checkpoint needs --task"))?,
+                message: message.ok_or_else(|| usage("checkpoint needs --message"))?,
+                paths: paths
+                    .ok_or_else(|| usage("checkpoint needs --paths"))?
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            }
+        }
         "block" => {
             let reason = take_one(&mut options, "--reason");
             reject_leftovers(command, &options, rest)?;
@@ -246,6 +279,11 @@ fn take_flag(options: &mut Options, name: &str) -> bool {
 fn take_one(options: &mut Options, name: &str) -> Option<String> {
     let at = options.iter().position(|(seen, _)| seen == name)?;
     options.remove(at).1.pop()
+}
+
+fn take_many(options: &mut Options, name: &str) -> Option<Vec<String>> {
+    let at = options.iter().position(|(seen, _)| seen == name)?;
+    Some(options.remove(at).1)
 }
 
 fn reject_leftovers(command: &str, options: &Options, words: &[String]) -> Result<(), Error> {
@@ -419,6 +457,82 @@ mod tests {
             }
         );
         assert!(parsed.json);
+    }
+
+    #[test]
+    fn paths_takes_every_token_up_to_the_next_option() {
+        let parsed = parse(&words(&[
+            "checkpoint",
+            "--task",
+            "1",
+            "--message",
+            "m",
+            "--paths",
+            "a",
+            "b/c",
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::Checkpoint {
+                task: "1".to_owned(),
+                message: "m".to_owned(),
+                paths: vec![PathBuf::from("a"), PathBuf::from("b/c")],
+            }
+        );
+        assert!(parsed.json);
+    }
+
+    #[test]
+    fn paths_given_twice_join_and_an_equals_sign_gives_one() {
+        let parsed = parse(&words(&[
+            "checkpoint",
+            "--task",
+            "1",
+            "--message",
+            "m",
+            "--paths",
+            "a",
+            "--paths=b",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::Checkpoint {
+                task: "1".to_owned(),
+                message: "m".to_owned(),
+                paths: vec![PathBuf::from("a"), PathBuf::from("b")],
+            }
+        );
+    }
+
+    #[test]
+    fn checkpoint_needs_its_three_options() {
+        assert_eq!(
+            refused(&["checkpoint", "--task", "1", "--message", "m"]),
+            "checkpoint needs --paths"
+        );
+        assert_eq!(
+            refused(&[
+                "checkpoint",
+                "--task",
+                "1",
+                "--message",
+                "m",
+                "--paths",
+                "--json"
+            ]),
+            "--paths needs a value"
+        );
+        assert_eq!(
+            refused(&["checkpoint", "--message", "m", "--paths", "a"]),
+            "checkpoint needs --task"
+        );
+        assert_eq!(
+            refused(&["checkpoint", "--task", "1", "--paths", "a"]),
+            "checkpoint needs --message"
+        );
     }
 
     #[test]
