@@ -2560,6 +2560,25 @@ fn abandoned_bundle_is_ignored_like_a_done_one() {
             ""
         );
     }
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+
+    let newer = approved_bundle(&repo, "newer");
+    let output = task()
+        .args(["status", "--json", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let bundles = envelope["data"]["bundles"].as_array().unwrap();
+    assert_eq!(bundles.len(), 1);
+    assert_eq!(
+        bundles[0]["bundle"].as_str().unwrap(),
+        common::engine_path(&newer)
+    );
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle is executing; pushing needs the user's approval.\n"
+    );
 }
 
 fn stop_as(repo: &Project, session: &str, extra: &[&str]) -> Output {
