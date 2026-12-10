@@ -1980,6 +1980,31 @@ fn checkpoint_before_done_exits_2() {
     );
     let output = checkpoint(&dir, "9", &["a.txt"]);
     assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("no task 9 in this bundle"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn checkpoint_takes_an_absolute_path_inside_the_repository() {
+    let repo = temp_repo();
+    let dir = feature_bundle(&repo, "cabsolute");
+    let file = repo.path().join("a.txt");
+    fs::write(&file, "a\n").unwrap();
+    done_task(&dir, "1");
+
+    let output = checkpoint(&dir, "1", &[file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        git_in(repo.path(), &["show", "--name-only", "--format=", "HEAD"]),
+        "a.txt"
+    );
+    assert_eq!(
+        last_journal(&dir)["detail"]["paths"],
+        serde_json::json!(["a.txt"])
+    );
 }
 
 #[test]
@@ -1991,20 +2016,29 @@ fn checkpoint_rejects_bundle_and_outside_paths() {
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("o.txt"), "o\n").unwrap();
     let outside_file = outside.path().join("o.txt");
-    for path in [
-        ".agent-work/x.txt",
-        "./.agent-work",
-        "../outside.txt",
-        "src/../../outside.txt",
-        ".",
-        outside_file.to_str().unwrap(),
+    let in_bundles = "is under .agent-work/, which is never committed";
+    let outside_repo = "lies outside the repository";
+    let is_root = "name files or subdirectories";
+    for (path, refusal) in [
+        (".agent-work/x.txt", in_bundles),
+        ("./.agent-work", in_bundles),
+        ("../outside.txt", outside_repo),
+        ("src/../../outside.txt", outside_repo),
+        (".", is_root),
+        (outside_file.to_str().unwrap(), outside_repo),
     ] {
         let output = checkpoint(&dir, "1", &["a.txt", path]);
         assert_eq!(output.status.code(), Some(2), "{path}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains(refusal),
+            "{path}: {}",
+            stderr(&output)
+        );
     }
     let bundle_file = dir.join("spec.md");
     let output = checkpoint(&dir, "1", &[bundle_file.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains(in_bundles), "{}", stderr(&output));
     assert_eq!(git_in(repo.path(), &["log", "--format=%s"]), "initial");
 }
 
@@ -2133,6 +2167,11 @@ fn checkpoint_allowed_after_the_last_done_and_not_in_planning() {
     let planning = bundle(&repo, "cplanning");
     let output = checkpoint(&planning, "1", &["b.txt"]);
     assert_eq!(output.status.code(), Some(3));
+    assert!(
+        stderr(&output).contains("illegal transition: checkpoint is not allowed in phase planning"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
