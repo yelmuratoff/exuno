@@ -630,9 +630,9 @@ fn count_to_30_then_exit_3() -> &'static str {
         "seq 1 30; exit 3"
     }
 }
-fn wait_5_seconds() -> &'static str {
+fn wait_at_least_5_seconds() -> &'static str {
     if cfg!(windows) {
-        "ping -n 6 127.0.0.1 > NUL"
+        "ping -n 11 127.0.0.1 > NUL"
     } else {
         "sleep 5"
     }
@@ -1155,7 +1155,7 @@ fn verify_failure_exits_with_the_code_and_tails_the_log() {
 #[test]
 fn verify_timeout_records_124() {
     let repo = temp_repo();
-    let dir = verified_bundle(&repo, "vtimeout", wait_5_seconds());
+    let dir = verified_bundle(&repo, "vtimeout", wait_at_least_5_seconds());
 
     let started = std::time::Instant::now();
     let output = run(&dir, &["verify", "--timeout", "1"]);
@@ -1191,13 +1191,13 @@ fn verify_timeout_ends_the_whole_process_tree() {
     let repo = temp_repo();
     let marker = repo.path().join("survivor");
     let command = format!(
-        "cmd /C \"ping -n 4 127.0.0.1 > NUL & echo late> {}\"",
+        "cmd /C \"ping -n 8 127.0.0.1 > NUL && echo late> {}\"",
         marker.display()
     );
     let dir = verified_bundle(&repo, "vtree", &command);
     let output = run(&dir, &["verify", "--timeout", "1"]);
     assert_eq!(output.status.code(), Some(124), "{}", stderr(&output));
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    std::thread::sleep(std::time::Duration::from_secs(8));
     assert!(!marker.exists());
 }
 
@@ -1231,7 +1231,25 @@ fn verify_runs_a_quoted_command_as_written() {
         .unwrap()
         .to_owned();
     assert!(log.starts_with("verify/") && !log.contains('\\'), "{log}");
-    assert!(fs::read_to_string(dir.join(&log)).unwrap().contains("a b"));
+    let text = fs::read_to_string(dir.join(&log)).unwrap();
+    assert!(text.contains("a b") && !text.contains('\\'), "{text:?}");
+}
+
+#[test]
+fn verify_runs_every_line_of_a_command_or_refuses_it_on_windows() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vlines", "echo first\nexit 3\n");
+    let output = run(&dir, &["verify"]);
+    if cfg!(windows) {
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("more than one line"),
+            "{}",
+            stderr(&output)
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    }
 }
 
 #[test]
@@ -1269,12 +1287,14 @@ fn verify_and_done_work_in_a_path_with_a_space() {
 fn verify_refuses_a_timeout_that_is_not_a_positive_number() {
     let repo = temp_repo();
     let dir = verified_bundle(&repo, "vbad", PASS);
-    for value in ["0", "soon", "-1"] {
-        assert_eq!(
-            run(&dir, &["verify", "--timeout", value]).status.code(),
-            Some(2),
-            "{value}"
-        );
+    for (value, refusal) in [
+        ("0", "--timeout must be at least 1 second"),
+        ("soon", "--timeout needs a whole number, got soon"),
+        ("-1", "--timeout needs a whole number, got -1"),
+    ] {
+        let output = run(&dir, &["verify", "--timeout", value]);
+        assert_eq!(output.status.code(), Some(2), "{value}");
+        assert!(stderr(&output).contains(refusal), "{}", stderr(&output));
     }
 }
 
