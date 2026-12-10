@@ -3061,3 +3061,302 @@ fn a_bundle_written_by_agent_task_0_2_0_is_continued_without_migration() {
     );
     assert_eq!(stdout(&run(&dir, &["approve", "push"])), "done\n");
 }
+
+/// A documented hook payload from `tests/fixtures/task/hooks/`, pointed at `cwd`.
+fn payload(name: &str, cwd: &Path) -> Value {
+    let mut value = read_json(&fixture(&format!("hooks/{name}.json")));
+    value["cwd"] = Value::from(cwd.to_str().unwrap());
+    value
+}
+
+/// `exuno task hook <host>` with `stdin` as the payload.
+fn host_hook(host: &str, stdin: &str) -> Output {
+    task()
+        .args(["hook", host])
+        .write_stdin(stdin)
+        .output()
+        .unwrap()
+}
+
+/// The one JSON object a host hook printed, on one line.
+fn response(output: &Output) -> Value {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    let text = stdout(output);
+    assert!(
+        text.ends_with('\n') && !text[..text.len() - 1].contains('\n'),
+        "{text:?}"
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+fn silent(output: &Output, case: &str) {
+    assert_eq!(output.status.code(), Some(0), "{case}");
+    assert_eq!(stdout(output), "", "{case}");
+    assert_eq!(stderr(output), "", "{case}");
+}
+
+const FIRST_STEP: &str = "Continue task 1: implement it, run \"exuno task verify\", then \"exuno task done 1\" and \"exuno task checkpoint\".";
+
+#[test]
+fn host_hook_session_start_wraps_the_engine_text_for_both_hosts() {
+    let repo = temp_repo();
+    let _dir = verified_bundle(&repo, "hostsession", PASS);
+    for host in ["claude", "codex"] {
+        for source in ["compact", "startup", "resume", "clear", "fork"] {
+            let mut event = payload(&format!("{host}-session-start"), repo.path());
+            event["source"] = Value::from(source);
+            let output = host_hook(host, &event.to_string());
+            let text = stdout(&hook(&repo, &["session-start", "--source", source]));
+            assert!(!text.is_empty(), "{source}");
+            assert_eq!(
+                response(&output),
+                serde_json::json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": text.strip_suffix('\n').unwrap(),
+                    }
+                }),
+                "{host} {source}"
+            );
+            assert_eq!(stderr(&output), "", "{host} {source}");
+        }
+    }
+    let padded = format!("  {}\r\n", payload("claude-session-start", repo.path()));
+    assert_eq!(
+        response(&host_hook("claude", &padded))["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+}
+
+#[test]
+fn host_hook_session_start_is_silent_when_there_is_nothing_to_say() {
+    let repo = temp_repo();
+    let plain = tempfile::tempdir().unwrap();
+    for host in ["claude", "codex"] {
+        for cwd in [repo.path(), plain.path()] {
+            let event = payload(&format!("{host}-session-start"), cwd);
+            silent(&host_hook(host, &event.to_string()), host);
+        }
+    }
+    let _dir = verified_bundle(&repo, "hostquiet", PASS);
+    let mut event = payload("claude-session-start", repo.path());
+    event["source"] = Value::from("unknown");
+    silent(&host_hook("claude", &event.to_string()), "unknown source");
+}
+
+#[test]
+fn host_hook_stop_blocks_the_owning_session_on_both_hosts() {
+    for host in ["claude", "codex"] {
+        let repo = temp_repo();
+        let dir = owned_bundle(&repo, "hoststop", "s-one");
+        let before = read_json(&dir.join("state.json"))["version"]
+            .as_u64()
+            .unwrap();
+        let mut event = payload(&format!("{host}-stop"), repo.path());
+        event["session_id"] = Value::from("s-one");
+        event["transcript_path"] = Value::Null;
+        event.as_object_mut().unwrap().remove("background_tasks");
+
+        let output = host_hook(host, &event.to_string());
+        assert_eq!(
+            response(&output),
+            serde_json::json!({
+                "decision": "block",
+                "reason": hold_text(&dir, 0, FIRST_STEP).trim_end_matches('\n'),
+            }),
+            "{host}"
+        );
+        assert_eq!(stderr(&output), "", "{host}");
+        assert_eq!(
+            read_json(&dir.join("state.json"))["stop_hold"],
+            serde_json::json!({ "at_version": before + 1, "blocks": 1 }),
+            "{host}"
+        );
+        assert_eq!(
+            last_journal(&dir)["detail"],
+            serde_json::json!({ "blocks": 1, "session": "s-one" }),
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn host_hook_stop_counts_background_agents_on_claude_only() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "hostagents", "s-one");
+    let stop_with = |host: &str, tasks: Value| {
+        let mut event = payload(&format!("{host}-stop"), repo.path());
+        event["session_id"] = Value::from("s-one");
+        event["transcript_path"] = Value::Null;
+        event["background_tasks"] = tasks;
+        host_hook(host, &event.to_string())
+    };
+    let agents = serde_json::json!([
+        { "type": "subagent" },
+        { "type": "shell" },
+        { "type": "workflow" }
+    ]);
+
+    silent(&stop_with("claude", agents.clone()), "two agents");
+    silent(
+        &stop_with("claude", serde_json::json!([{ "type": "teammate" }])),
+        "a teammate",
+    );
+    assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
+
+    let shells =
+        serde_json::json!([{ "type": "shell" }, { "type": "monitor" }, { "id": "untyped" }, 7]);
+    assert_eq!(response(&stop_with("claude", shells))["decision"], "block");
+    assert_eq!(
+        response(&stop_with("claude", Value::from("many")))["decision"],
+        "block"
+    );
+    assert_eq!(response(&stop_with("codex", agents))["decision"], "block");
+}
+
+#[test]
+fn host_hook_stop_passes_the_transcript_for_the_handoff_nudge() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hostnudge");
+    complete(&dir, "1");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    let mut event = payload("claude-stop", repo.path());
+    event["transcript_path"] = Value::from(big.to_str().unwrap());
+
+    let output = host_hook("claude", &event.to_string());
+    assert_eq!(
+        response(&output),
+        serde_json::json!({
+            "decision": "block",
+            "reason": nudge_text(&dir, 230).trim_end_matches('\n'),
+        })
+    );
+    silent(&host_hook("claude", &event.to_string()), "nudged once");
+}
+
+#[test]
+fn host_hook_stop_is_silent_when_nothing_holds_the_session() {
+    let repo = temp_repo();
+    let plain = tempfile::tempdir().unwrap();
+    for host in ["claude", "codex"] {
+        for cwd in [repo.path(), plain.path()] {
+            let event = payload(&format!("{host}-stop"), cwd);
+            silent(&host_hook(host, &event.to_string()), host);
+        }
+    }
+    let dir = three_task_bundle(&repo, "hostfree");
+    complete(&dir, "1");
+    silent(
+        &host_hook("codex", &payload("codex-stop", repo.path()).to_string()),
+        "no transcript",
+    );
+    let mut event = payload("codex-stop", repo.path());
+    event["transcript_path"] = Value::from(7);
+    event["session_id"] = Value::from(5);
+    silent(
+        &host_hook("codex", &event.to_string()),
+        "fields of the wrong type",
+    );
+}
+
+#[test]
+fn host_hook_lets_the_host_continue_on_a_payload_it_cannot_use() {
+    let repo = temp_repo();
+    let _dir = verified_bundle(&repo, "hostbroken", PASS);
+    let cwd = repo.path().to_str().unwrap();
+    let cases = [
+        (String::new(), "the payload is not a JSON object"),
+        ("{ not json".to_owned(), "the payload is not a JSON object"),
+        (
+            serde_json::json!({ "cwd": cwd }).to_string(),
+            "the payload has no hook_event_name",
+        ),
+        (
+            serde_json::json!({ "hook_event_name": "PostToolUse", "cwd": cwd }).to_string(),
+            "no answer for the event PostToolUse",
+        ),
+        (
+            serde_json::json!({ "hook_event_name": "SessionStart", "source": "compact" })
+                .to_string(),
+            "the payload has no cwd",
+        ),
+        (
+            serde_json::json!({ "hook_event_name": "SessionStart", "cwd": cwd }).to_string(),
+            "the SessionStart payload has no source",
+        ),
+    ];
+    for host in ["claude", "codex"] {
+        for (stdin, line) in &cases {
+            let output = host_hook(host, stdin);
+            assert_eq!(output.status.code(), Some(0), "{stdin}");
+            assert_eq!(stdout(&output), "", "{stdin}");
+            assert_eq!(
+                stderr(&output),
+                format!("exuno task hook: {line}\n"),
+                "{stdin}"
+            );
+        }
+    }
+}
+
+#[test]
+fn host_hook_ignores_everything_after_the_host_word_and_exits_0() {
+    for extra in [
+        vec!["--json"],
+        vec!["--cwd"],
+        vec!["--help"],
+        vec!["--bundle", "x", "--bundle", "y"],
+        vec!["later"],
+    ] {
+        let output = task()
+            .args(["hook", "claude"])
+            .args(&extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{extra:?}");
+        assert_eq!(stdout(&output), "", "{extra:?}");
+        assert_eq!(
+            stderr(&output),
+            format!("exuno task hook: unexpected argument: {}\n", extra[0]),
+            "{extra:?}"
+        );
+    }
+    let before = task().args(["--json", "hook", "codex"]).output().unwrap();
+    assert_eq!(before.status.code(), Some(2));
+    assert_eq!(stdout(&before), "");
+    assert_eq!(
+        stderr(&before),
+        "Error: usage: write the host hook as \"exuno task hook codex\", with no option before the host word\n"
+    );
+}
+
+#[test]
+fn host_hook_fails_open_on_corrupt_state() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hostcorrupt");
+    fs::write(dir.join("state.json"), "{ not json").unwrap();
+    for (host, name) in [("claude", "claude-session-start"), ("codex", "codex-stop")] {
+        let output = host_hook(host, &payload(name, repo.path()).to_string());
+        assert_eq!(output.status.code(), Some(0), "{name}");
+        assert_eq!(stdout(&output), "", "{name}");
+        assert!(
+            stderr(&output).starts_with("warning: skipping "),
+            "{name}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn task_help_lists_the_host_hook() {
+    let help = stdout(&task().arg("--help").output().unwrap());
+    assert!(
+        help.contains("\n    exuno task hook claude|codex\n"),
+        "{help}"
+    );
+    assert!(
+        help.contains("    hook claude and hook codex read the host's hook payload on stdin and\n"),
+        "{help}"
+    );
+}

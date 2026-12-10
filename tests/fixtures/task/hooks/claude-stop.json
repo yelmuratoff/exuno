@@ -1,0 +1,11 @@
+{
+  "session_id": "session-0001",
+  "transcript_path": "/work/transcripts/session-0001.jsonl",
+  "cwd": "/work/demo",
+  "permission_mode": "default",
+  "hook_event_name": "Stop",
+  "stop_hook_active": true,
+  "last_assistant_message": "Example closing message.",
+  "background_tasks": [],
+  "session_crons": []
+}

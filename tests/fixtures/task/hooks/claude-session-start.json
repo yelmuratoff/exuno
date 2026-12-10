@@ -1,0 +1,8 @@
+{
+  "session_id": "session-0001",
+  "transcript_path": "/work/transcripts/session-0001.jsonl",
+  "cwd": "/work/demo",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "example-model"
+}

@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -97,6 +97,7 @@ fn dispatch(command: Command, rest: &[String], style: &Style) -> Result<u8, Erro
             let env = cli::task::Env {
                 cwd: std::env::current_dir().ok(),
                 var: &var,
+                payload: &task_payload,
             };
             cli::task::run(rest, &env, style, stdout, stderr)
         }
@@ -460,6 +461,15 @@ fn rollback_command(rest: &[String], style: &Style) -> Result<u8, Error> {
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+fn task_payload() -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(cli::task::PAYLOAD_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// A variable holding one path, translated from Git Bash's spelling on Windows.

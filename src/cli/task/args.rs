@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::Error;
+use crate::task::host::Host;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Parsed {
@@ -104,6 +105,14 @@ impl Parsed {
             cwd: None,
             action: Action::Help,
         }
+    }
+}
+
+/// The host of a command line whose first two words are `hook` and `claude` or `codex`.
+pub(super) fn host_word(args: &[String]) -> Option<Host> {
+    match args {
+        [first, word, ..] if first == "hook" => Host::from_word(word),
+        _ => None,
     }
 }
 
@@ -237,7 +246,16 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                         },
                     }
                 }
-                _ => return Err(usage("hook needs session-start, pre-push or stop")),
+                Some(word @ ("claude" | "codex")) => {
+                    return Err(usage(format!(
+                        "write the host hook as \"exuno task hook {word}\", with no option before the host word"
+                    )));
+                }
+                _ => {
+                    return Err(usage(
+                        "hook needs claude, codex, session-start, pre-push or stop",
+                    ));
+                }
             };
             reject_leftovers(&format!("hook {}", rest[0]), &options, &rest[1..])?;
             action
@@ -453,9 +471,32 @@ mod tests {
             parse(&words(&["approve", "plan"])).unwrap().action,
             Action::ApprovePlan
         );
-        let hook = "hook needs session-start, pre-push or stop";
+        let hook = "hook needs claude, codex, session-start, pre-push or stop";
         assert_eq!(refused(&["hook"]), hook);
         assert_eq!(refused(&["hook", "later"]), hook);
+    }
+
+    #[test]
+    fn a_host_hook_is_named_by_the_first_two_words_only() {
+        assert_eq!(host_word(&words(&["hook", "claude"])), Some(Host::Claude));
+        assert_eq!(
+            host_word(&words(&["hook", "codex", "--nope"])),
+            Some(Host::Codex)
+        );
+        for args in [
+            &[][..],
+            &["hook"],
+            &["hook", "stop"],
+            &["hook", "Claude"],
+            &["--json", "hook", "claude"],
+            &["status"],
+        ] {
+            assert_eq!(host_word(&words(args)), None, "{args:?}");
+        }
+        assert_eq!(
+            refused(&["--json", "hook", "claude"]),
+            "write the host hook as \"exuno task hook claude\", with no option before the host word"
+        );
     }
 
     #[test]
