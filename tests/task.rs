@@ -3155,6 +3155,7 @@ fn host_hook_stop_blocks_the_owning_session_on_both_hosts() {
         let mut event = payload(&format!("{host}-stop"), repo.path());
         event["session_id"] = Value::from("s-one");
         event["transcript_path"] = Value::Null;
+        event["stop_hook_active"] = Value::from(true);
         event.as_object_mut().unwrap().remove("background_tasks");
 
         let output = host_hook(host, &event.to_string());
@@ -3251,6 +3252,12 @@ fn host_hook_stop_is_silent_when_nothing_holds_the_session() {
         &host_hook("codex", &payload("codex-stop", repo.path()).to_string()),
         "no transcript",
     );
+    let mut absent = payload("codex-stop", repo.path());
+    absent.as_object_mut().unwrap().remove("transcript_path");
+    silent(
+        &host_hook("codex", &absent.to_string()),
+        "no transcript_path key",
+    );
     let mut event = payload("codex-stop", repo.path());
     event["transcript_path"] = Value::from(7);
     event["session_id"] = Value::from(5);
@@ -3345,6 +3352,7 @@ fn host_hook_fails_open_on_corrupt_state() {
             "{name}: {}",
             stderr(&output)
         );
+        assert_eq!(stderr(&output).lines().count(), 1, "{name}");
     }
 }
 
@@ -3473,6 +3481,7 @@ fn host_hook_pre_tool_use_checks_the_directory_the_push_names() {
         format!("git -C \"{}\" -C {name} push", parent.to_str().unwrap()),
         format!("git -C \"{elsewhere}\" status && git -C \"{native}\" push"),
         format!("git push && git -C \"{native}\" push"),
+        format!("git -C \"{native}\" push && git push"),
     ] {
         let output = host_hook("claude", &push_event("claude", session.path(), &command));
         assert_eq!(response(&output), gate("ask", EXECUTING), "{command}");
@@ -3596,5 +3605,41 @@ fn host_hook_pre_tool_use_asks_when_the_state_cannot_be_read() {
     assert!(
         reason.ends_with("); pushing needs the user's approval."),
         "{reason}"
+    );
+}
+
+#[test]
+fn host_hook_stop_names_a_transcript_that_does_not_exist_and_lets_the_host_continue() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hostmissing");
+    complete(&dir, "1");
+    let output = host_hook("claude", &payload("claude-stop", repo.path()).to_string());
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    let text = stderr(&output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.starts_with("exuno task hook: "), "{text}");
+}
+
+#[test]
+fn host_hook_reads_a_payload_up_to_8_mib_and_lets_a_larger_one_through() {
+    let limit = 8 * 1024 * 1024;
+    let repo = temp_repo();
+    let _dir = verified_bundle(&repo, "hostlimit", PASS);
+    let event = payload("claude-session-start", repo.path()).to_string();
+    let expected = response(&host_hook("claude", &event));
+
+    let full = format!("{event}{}", " ".repeat(limit - event.len()));
+    assert_eq!(full.len(), limit);
+    assert_eq!(response(&host_hook("claude", &full)), expected);
+
+    let over = format!("{full} ");
+    assert_eq!(over.len(), limit + 1);
+    let output = host_hook("claude", &over);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "exuno task hook: the payload is larger than 8 MiB\n"
     );
 }

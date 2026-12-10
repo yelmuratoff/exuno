@@ -489,12 +489,17 @@ mod tests {
             &["hook", "stop"],
             &["hook", "Claude"],
             &["--json", "hook", "claude"],
+            &["hook", "--json", "claude"],
             &["status"],
         ] {
             assert_eq!(host_word(&words(args)), None, "{args:?}");
         }
         assert_eq!(
             refused(&["--json", "hook", "claude"]),
+            "write the host hook as \"exuno task hook claude\", with no option before the host word"
+        );
+        assert_eq!(
+            refused(&["hook", "--json", "claude"]),
             "write the host hook as \"exuno task hook claude\", with no option before the host word"
         );
     }

@@ -244,6 +244,10 @@ mod tests {
             "git --work-tree /x push",
             "git -c user.name=\"A B\" push",
             "gh pr create --title \"git pushed\"",
+            "git \\\npush",
+            "git -C /x\\ y push",
+            "git -C \"/x y\"/z push",
+            "git --git-dir /x push",
         ];
         for command in cases {
             assert!(pushes(command).is_empty(), "{command:?}");
