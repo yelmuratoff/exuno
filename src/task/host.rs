@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::error::Error;
 use crate::task::bundle::repo_root;
 use crate::task::hook::{self, StopRequest};
-use crate::task::{Call, push, warn};
+use crate::task::{Call, push};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
@@ -35,7 +35,7 @@ enum Event<'a> {
 const AGENT_TYPES: [&str; 3] = ["subagent", "workflow", "teammate"];
 
 fn refuse(to: &mut dyn Write, line: &str) -> Option<Value> {
-    warn(to, &format!("exuno task hook: {line}"));
+    crate::task::warn(to, &format!("exuno task hook: {line}"));
     None
 }
 
@@ -79,7 +79,7 @@ fn pre_tool_use(
     let mut directories: Vec<String> = Vec::new();
     for directory in pushes
         .iter()
-        .filter_map(|push| push::directory(cwd, push, home))
+        .filter_map(|found| push::directory(cwd, found, home))
         .chain([cwd.to_owned()])
     {
         if !directories.contains(&directory) {
@@ -114,7 +114,7 @@ fn pre_tool_use(
 ///
 /// Never fails: a payload it cannot use puts one `exuno task hook: ...` line on
 /// `warn` and gives `None`. `home` is asked only when a `git push` in a
-/// `PreToolUse` command names a `-C` directory that starts with `~`.
+/// `PreToolUse` command names a `-C` directory that is `~` or starts with `~/`.
 pub fn respond(
     host: Host,
     payload: &[u8],
