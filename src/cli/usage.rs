@@ -8,7 +8,7 @@ use super::put;
 use crate::output::style::Style;
 use crate::{Error, engine_version};
 
-const COMMANDS: [(&str, &str); 32] = [
+const COMMANDS: [(&str, &str); 33] = [
     ("init", "Create .ai/ structure in current project"),
     ("sync", "Sync instructions to all enabled tools"),
     ("rollback", "Restore targets from the latest backup"),
@@ -22,6 +22,7 @@ const COMMANDS: [(&str, &str); 32] = [
         "memory",
         "Check agent memory, promote a note, or adopt project notes",
     ),
+    ("task", "Carry a planned agent task across context resets"),
     ("mcp", "Inspect an MCP catalog and prepare per-tool sources"),
     ("enable", "Opt in to one or more tools"),
     ("disable", "Opt out of one or more tools"),
@@ -200,7 +201,7 @@ mod tests {
         assert!(text.ends_with(
             "    exuno refresh --dry-run\n\n  DOCS\n    https://github.com/yelmuratoff/exuno\n\n"
         ));
-        assert_eq!(text.lines().count(), 95);
+        assert_eq!(text.lines().count(), 96);
     }
 
     #[test]

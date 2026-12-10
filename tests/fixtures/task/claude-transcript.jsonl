@@ -1,0 +1,6 @@
+{"type":"user","message":{"role":"user"}}
+{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":9}}}
+{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":667,"cache_read_input_tokens":279764,"output_tokens":588}}}
+{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":9,"cache_creation_input_tokens":9,"cache_read_input_tokens":9999999,"output_tokens":1}}}
+{"type":"system","subtype":"info"}
+{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":4,"cache_creation_input_tokens":1

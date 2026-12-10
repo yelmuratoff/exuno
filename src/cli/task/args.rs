@@ -1,0 +1,279 @@
+//! The option grammar of `exuno task`, read by hand: options may stand on
+//! either side of the command words, as `--name value` or `--name=value`.
+
+use std::path::PathBuf;
+
+use crate::Error;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Parsed {
+    pub json: bool,
+    pub bundle: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    pub action: Action,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Help,
+    ContextUsage { transcript: PathBuf },
+}
+
+enum Arity {
+    Flag,
+    One,
+    Many,
+}
+
+fn arity(name: &str) -> Arity {
+    match name {
+        "--paths" => Arity::Many,
+        "--bundle"
+        | "--cwd"
+        | "--slug"
+        | "--verify"
+        | "--reason"
+        | "--timeout"
+        | "--task"
+        | "--message"
+        | "--transcript"
+        | "--source"
+        | "--session"
+        | "--background-agents" => Arity::One,
+        _ => Arity::Flag,
+    }
+}
+
+type Options = Vec<(String, Vec<String>)>;
+
+struct Tokens {
+    words: Vec<String>,
+    options: Options,
+}
+
+fn usage(message: impl Into<String>) -> Error {
+    Error::TaskUsage(message.into())
+}
+
+impl Parsed {
+    fn help() -> Self {
+        Self {
+            json: false,
+            bundle: None,
+            cwd: None,
+            action: Action::Help,
+        }
+    }
+}
+
+pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
+    let Some(Tokens { words, mut options }) = split(args)? else {
+        return Ok(Parsed::help());
+    };
+    let json = take_flag(&mut options, "--json");
+    let bundle = take_one(&mut options, "--bundle").map(PathBuf::from);
+    let cwd = take_one(&mut options, "--cwd").map(PathBuf::from);
+    let Some((command, rest)) = words.split_first() else {
+        return Ok(Parsed::help());
+    };
+    let action = match command.as_str() {
+        "context-usage" => {
+            let transcript = take_one(&mut options, "--transcript");
+            reject_leftovers(command, &options, rest)?;
+            let transcript = transcript.ok_or_else(|| usage("context-usage needs --transcript"))?;
+            Action::ContextUsage {
+                transcript: PathBuf::from(transcript),
+            }
+        }
+        other => return Err(usage(format!("unknown command: {other}"))),
+    };
+    Ok(Parsed {
+        json,
+        bundle,
+        cwd,
+        action,
+    })
+}
+
+/// Command words and options in order of appearance; `None` when help was asked for.
+fn split(args: &[String]) -> Result<Option<Tokens>, Error> {
+    let mut words = Vec::new();
+    let mut options: Options = Vec::new();
+    let mut tokens = args.iter().peekable();
+    while let Some(token) = tokens.next() {
+        if !token.starts_with('-') || token == "-" {
+            words.push(token.clone());
+            continue;
+        }
+        let (name, inline) = match token.split_once('=') {
+            Some((name, value))
+                if token.starts_with("--") && !matches!(arity(name), Arity::Flag) =>
+            {
+                (name, Some(value))
+            }
+            _ => (token.as_str(), None),
+        };
+        match arity(name) {
+            Arity::Flag => {
+                if matches!(name, "-h" | "--help") {
+                    return Ok(None);
+                }
+                options.push((name.to_string(), Vec::new()));
+            }
+            Arity::One => {
+                let value = match inline {
+                    Some(value) => value,
+                    None => tokens
+                        .next()
+                        .map(String::as_str)
+                        .ok_or_else(|| usage(format!("{name} needs a value")))?,
+                };
+                if options.iter().any(|(seen, _)| seen == name) {
+                    return Err(usage(format!("{name} given more than once")));
+                }
+                options.push((name.to_string(), vec![value.to_string()]));
+            }
+            Arity::Many => {
+                let mut values: Vec<String> = inline.map(str::to_string).into_iter().collect();
+                if inline.is_none() {
+                    while let Some(value) = tokens.next_if(|next| !next.starts_with('-')) {
+                        values.push(value.clone());
+                    }
+                }
+                if values.is_empty() {
+                    return Err(usage(format!("{name} needs a value")));
+                }
+                match options.iter_mut().find(|(seen, _)| seen == name) {
+                    Some((_, joined)) => joined.extend(values),
+                    None => options.push((name.to_string(), values)),
+                }
+            }
+        }
+    }
+    Ok(Some(Tokens { words, options }))
+}
+
+fn take_flag(options: &mut Options, name: &str) -> bool {
+    let before = options.len();
+    options.retain(|(seen, _)| seen != name);
+    options.len() != before
+}
+
+fn take_one(options: &mut Options, name: &str) -> Option<String> {
+    let at = options.iter().position(|(seen, _)| seen == name)?;
+    options.remove(at).1.pop()
+}
+
+fn reject_leftovers(command: &str, options: &Options, words: &[String]) -> Result<(), Error> {
+    if let Some((name, _)) = options.first() {
+        return Err(usage(format!("unknown option for {command}: {name}")));
+    }
+    if let Some(word) = words.first() {
+        return Err(usage(format!("unexpected argument: {word}")));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    fn refused(args: &[&str]) -> String {
+        match parse(&words(args)) {
+            Err(Error::TaskUsage(message)) => message,
+            other => panic!("{args:?} gave {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_command_and_a_help_flag_ask_for_help() {
+        for args in [
+            &[][..],
+            &["--help"],
+            &["-h"],
+            &["--json"],
+            &["context-usage", "--help"],
+        ] {
+            assert_eq!(
+                parse(&words(args)).unwrap().action,
+                Action::Help,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_options_are_read_on_either_side_of_the_command() {
+        let parsed = parse(&words(&[
+            "--json",
+            "--cwd",
+            "/r",
+            "context-usage",
+            "--transcript",
+            "t",
+            "--bundle",
+            "/b",
+        ]))
+        .unwrap();
+        assert!(parsed.json);
+        assert_eq!(parsed.cwd, Some(PathBuf::from("/r")));
+        assert_eq!(parsed.bundle, Some(PathBuf::from("/b")));
+        assert_eq!(
+            parsed.action,
+            Action::ContextUsage {
+                transcript: PathBuf::from("t")
+            }
+        );
+    }
+
+    #[test]
+    fn a_value_is_read_after_a_space_or_an_equals_sign() {
+        let parsed = parse(&words(&["context-usage", "--transcript=a=b"])).unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::ContextUsage {
+                transcript: PathBuf::from("a=b")
+            }
+        );
+    }
+
+    #[test]
+    fn a_value_that_looks_like_an_option_is_still_the_value() {
+        let parsed = parse(&words(&["context-usage", "--transcript", "--help"])).unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::ContextUsage {
+                transcript: PathBuf::from("--help")
+            }
+        );
+    }
+
+    #[test]
+    fn usage_errors_name_the_problem() {
+        assert_eq!(refused(&["bogus"]), "unknown command: bogus");
+        assert_eq!(
+            refused(&["context-usage"]),
+            "context-usage needs --transcript"
+        );
+        assert_eq!(
+            refused(&["context-usage", "--nope"]),
+            "unknown option for context-usage: --nope"
+        );
+        assert_eq!(
+            refused(&["context-usage", "--transcript"]),
+            "--transcript needs a value"
+        );
+        assert_eq!(
+            refused(&["context-usage", "--transcript", "a", "--transcript", "b"]),
+            "--transcript given more than once"
+        );
+        assert_eq!(
+            refused(&["context-usage", "--transcript", "a", "extra"]),
+            "unexpected argument: extra"
+        );
+    }
+}

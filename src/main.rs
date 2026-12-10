@@ -19,7 +19,7 @@ fn main() -> ExitCode {
         Err(e) => {
             // Bash decides colour from stdout even for stderr lines; same here.
             eprintln!("{}: {e}", Style::for_stdout().red("Error"));
-            ExitCode::from(1)
+            ExitCode::from(e.exit_code())
         }
     }
 }
@@ -92,6 +92,13 @@ fn dispatch(command: Command, rest: &[String], style: &Style) -> Result<u8, Erro
         Command::Memory => {
             let root = repo_root()?;
             cli::memory::run(rest, &root, &memory_env(&root), style, stdout, stderr)
+        }
+        Command::Task => {
+            let env = cli::task::Env {
+                cwd: std::env::current_dir().ok(),
+                var: &var,
+            };
+            cli::task::run(rest, &env, style, stdout, stderr)
         }
         Command::Mcp => cli::mcp::run(rest, style, stdout, stderr),
         Command::Catalog => write_stdout(&cli::update::catalog_dump()),
