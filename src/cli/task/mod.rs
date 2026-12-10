@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
-use crate::task::{self, API_VERSION, Call, Output, lifecycle, transcript, verify};
+use crate::task::{self, API_VERSION, Call, Output, lifecycle, resume, transcript, verify};
 
 use super::put;
 
@@ -172,6 +172,7 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Block { reason } => lifecycle::block(call, &reason),
         Action::Resume => lifecycle::resume(call),
         Action::Abandon { reason } => lifecycle::abandon(call, &reason),
+        Action::ResumeContext => resume::command(call),
         Action::ContextUsage { transcript: file } => transcript::command(&file),
     }
 }

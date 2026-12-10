@@ -9,6 +9,7 @@ pub mod fingerprint;
 pub mod lifecycle;
 pub mod phase;
 pub mod plan;
+pub mod resume;
 pub mod shell;
 pub mod state;
 pub mod transcript;

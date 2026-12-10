@@ -27,6 +27,7 @@ pub(super) enum Action {
     Block { reason: String },
     Resume,
     Abandon { reason: String },
+    ResumeContext,
     ContextUsage { transcript: PathBuf },
 }
 
@@ -155,6 +156,10 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
             Action::Abandon {
                 reason: reason.ok_or_else(|| usage("abandon needs --reason"))?,
             }
+        }
+        "resume-context" => {
+            reject_leftovers(command, &options, rest)?;
+            Action::ResumeContext
         }
         "context-usage" => {
             let transcript = take_one(&mut options, "--transcript");

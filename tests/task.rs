@@ -638,6 +638,15 @@ fn wait_5_seconds() -> &'static str {
     }
 }
 
+const CHANGE_TREE_AND_EXIT_7: &str = "echo generated > gen.txt && exit 7";
+fn create_gen_txt_once() -> &'static str {
+    if cfg!(windows) {
+        "if not exist gen.txt echo generated> gen.txt"
+    } else {
+        "test -f gen.txt || echo generated > gen.txt"
+    }
+}
+
 /// What sits between `prefix` and `suffix`, when `text` has both.
 fn between<'a>(text: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
     text.strip_prefix(prefix)?.strip_suffix(suffix)
@@ -1418,4 +1427,424 @@ fn approve_push_only_from_awaiting_push_approval() {
     assert_eq!(entry["to"], "done");
 
     assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
+}
+
+#[test]
+fn verify_that_changes_the_tree_exits_5_and_converges_on_the_rerun() {
+    const REASON: &str = "the tree changed while verify ran; rerun verify";
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vconverge", create_gen_txt_once());
+
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(stderr(&output).contains(REASON), "{}", stderr(&output));
+    assert!(repo.path().join("gen.txt").is_file());
+    let record = read_json(&dir.join("state.json"))["last_verify"].clone();
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(record["failure"], REASON);
+    assert_eq!(last_journal(&dir)["detail"]["failure"], REASON);
+    let text = resume_text(&dir);
+    assert!(
+        text.contains(&format!("\nLast verify: failed, {REASON}, ")),
+        "{text}"
+    );
+    let output = run(&dir, &["done", "1"]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(stderr(&output).contains(REASON), "{}", stderr(&output));
+
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(read_json(&dir.join("state.json"))["last_verify"]["failure"].is_null());
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+}
+
+#[test]
+fn resume_context_names_the_exit_code_of_a_failing_verify_that_changed_the_tree() {
+    const PREFIX: &str =
+        "Last verify: failed, the tree changed while verify ran; rerun verify, command exit 7, ";
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vchanged7", CHANGE_TREE_AND_EXIT_7);
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["last_verify"]["exit_code"],
+        7
+    );
+    let text = resume_text(&dir);
+    let line = text.lines().find(|line| line.starts_with(PREFIX));
+    assert!(
+        line.and_then(|line| between(line, PREFIX, "s ago"))
+            .is_some_and(digits),
+        "{text}"
+    );
+}
+
+#[test]
+fn abandon_ends_the_bundle_and_journals_the_reason() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "dropped");
+    assert!(run(&dir, &["next"]).status.success());
+
+    let output = run(&dir, &["abandon", "--reason", "the user dropped the task"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "abandoned\n");
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "abandoned");
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "abandon");
+    assert_eq!(entry["from"], "executing");
+    assert_eq!(entry["to"], "abandoned");
+    assert_eq!(entry["task"], "1");
+    assert_eq!(entry["detail"]["reason"], "the user dropped the task");
+
+    let output = run(&dir, &["abandon", "--reason", "again"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        stderr(&output).contains("allowed: none"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        run(&dir, &["block", "--reason", "x"]).status.code(),
+        Some(3)
+    );
+    assert_eq!(run(&dir, &["resume"]).status.code(), Some(3));
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: This task bundle was abandoned."
+    );
+}
+
+fn resume_text(dir: &Path) -> String {
+    let output = run(dir, &["resume-context"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    stdout(&output)
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines().last().unwrap()
+}
+
+#[test]
+fn resume_context_asks_to_checkpoint_an_uncommitted_done_task_first() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rcheckpoint", PASS);
+    done_task(&dir, "1");
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+    );
+
+    let mut state = read_json(&dir.join("state.json"));
+    state["tasks"][0]["title"] = Value::from("");
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 1: exuno task checkpoint --task 1 --message \"<subject>\" --paths <files task 1 changed>"
+    );
+
+    assert!(
+        run(&dir, &["block", "--reason", "waiting"])
+            .status
+            .success()
+    );
+    assert!(last_line(&resume_text(&dir)).starts_with("Next: Blocked: waiting."));
+}
+
+#[test]
+fn resume_context_sections_in_order() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rsections", PASS);
+    fs::write(
+        dir.join("spec.md"),
+        "# t\n\n## Goal\n\nShip the thing\nacross two lines.\n\nSecond paragraph.\n\n## Other\nx\n",
+    )
+    .unwrap();
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    let text = resume_text(&dir);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Task bundle: {}", common::canonical_engine_path(&dir))
+    );
+    assert_eq!(lines[1], "Goal: Ship the thing across two lines.");
+    assert_eq!(lines[2], "Phase: executing");
+    assert_eq!(lines[3], "Current task: 1 — First");
+    assert_eq!(lines[4], "Progress: 0/2 tasks done");
+    assert!(
+        between(lines[5], "Last verify: exit 0, ", "s ago").is_some_and(digits),
+        "{}",
+        lines[5]
+    );
+    assert_eq!(lines[6], "Handoff: (no handoff.md)");
+    assert!(lines[7].starts_with("Next: Continue task 1"));
+    assert_eq!(lines.len(), 8);
+
+    done_task(&dir, "1");
+    let text = resume_text(&dir);
+    assert!(text.contains("\nCurrent task: none\n"), "{text}");
+    assert!(
+        text.contains("\nLast verify: none since the last done\n"),
+        "{text}"
+    );
+    assert!(
+        last_line(&text).starts_with("Next: Checkpoint task 1: "),
+        "{text}"
+    );
+}
+
+#[test]
+fn resume_context_blocked_reason_exact_text() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rblocked", PASS);
+    assert!(
+        run(&dir, &["block", "--reason", "needs the key."])
+            .status
+            .success()
+    );
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Blocked: needs the key. Resolve it with the user, then run \"exuno task resume\"."
+    );
+
+    fs::write(dir.join("journal.jsonl"), "").unwrap();
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Blocked: no reason recorded. Resolve it with the user, then run \"exuno task resume\"."
+    );
+}
+
+fn huge_task_state(dir: &Path, id: &str, title: &str) {
+    let mut state = read_json(&dir.join("state.json"));
+    state["tasks"][0]["id"] = Value::from(id);
+    state["tasks"][0]["title"] = Value::from(title);
+    state["current_task"] = Value::from(id);
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+#[test]
+fn resume_context_caps_huge_task_title_and_id() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rhugetask", PASS);
+    huge_task_state(&dir, "1", &"é".repeat(2_500));
+    let text = resume_text(&dir);
+    assert!(text.len() <= 4096, "{} bytes", text.len());
+    assert!(text.contains("\nProgress: 0/2 tasks done\n"), "{text}");
+    assert!(last_line(&text).starts_with("Next: Continue task 1"));
+
+    huge_task_state(&dir, &"9".repeat(5_000), "Title");
+    let text = resume_text(&dir);
+    assert!(text.len() <= 4096, "{} bytes", text.len());
+    assert!(last_line(&text).starts_with("Next: Continue task 999"));
+}
+
+#[test]
+fn resume_context_reports_unreadable_files_inline() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "runreadable", PASS);
+    fs::remove_file(dir.join("spec.md")).unwrap();
+    assert!(resume_text(&dir).contains("\nGoal: (no goal written)\n"));
+    fs::create_dir(dir.join("spec.md")).unwrap();
+    fs::create_dir(dir.join("handoff.md")).unwrap();
+    let text = resume_text(&dir);
+    assert!(text.contains("\nGoal: (unreadable: "), "{text}");
+    assert!(text.contains("\nHandoff: (unreadable: "), "{text}");
+
+    assert!(run(&dir, &["block", "--reason", "x"]).status.success());
+    fs::remove_file(dir.join("journal.jsonl")).unwrap();
+    fs::create_dir(dir.join("journal.jsonl")).unwrap();
+    let text = resume_text(&dir);
+    assert!(
+        last_line(&text).starts_with("Next: Blocked: (unreadable: "),
+        "{text}"
+    );
+}
+
+#[test]
+fn resume_context_without_goal_text() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rnogoal", PASS);
+    fs::write(dir.join("spec.md"), "# t\n\n## Context\nx\n").unwrap();
+    assert!(resume_text(&dir).contains("\nGoal: (no goal written)\n"));
+}
+
+#[test]
+fn resume_context_includes_first_forty_handoff_lines() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rhandoff", PASS);
+    let handoff: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+    fs::write(dir.join("handoff.md"), handoff).unwrap();
+    let text = resume_text(&dir);
+    assert!(text.contains("\nHandoff:\nline 1\nline 2\n"), "{text}");
+    assert!(text.contains("\nline 40\nNext: "), "{text}");
+    assert!(!text.contains("line 41"), "{text}");
+}
+
+#[test]
+fn resume_context_under_4096_bytes_with_huge_handoff() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rhuge", PASS);
+    let long_line = "x".repeat(300);
+    let handoff: String = (1..=500).map(|n| format!("{n} {long_line}\n")).collect();
+    fs::write(dir.join("handoff.md"), handoff).unwrap();
+    let text = resume_text(&dir);
+    assert!(text.len() <= 4096, "{} bytes", text.len());
+    assert!(text.contains("\nHandoff:\n1 xxx"), "{text}");
+    assert!(last_line(&text).starts_with("Next: Continue task 1"));
+    let kept: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != "Handoff:")
+        .skip(1)
+        .filter(|line| !line.starts_with("Next:"))
+        .collect();
+    assert!(!kept.is_empty() && kept.len() < 40);
+    for (index, line) in kept.iter().enumerate() {
+        assert_eq!(*line, format!("{} {long_line}", index + 1));
+    }
+
+    fs::write(
+        dir.join("spec.md"),
+        format!("## Goal\n\n{}\n", "g".repeat(10_000)),
+    )
+    .unwrap();
+    let text = resume_text(&dir);
+    assert!(text.len() <= 4096, "{} bytes", text.len());
+    assert!(text.contains("\nPhase: executing\n"), "{text}");
+    assert!(last_line(&text).starts_with("Next: Continue task 1"));
+}
+
+#[test]
+fn resume_context_json_envelope() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rjson", PASS);
+    fs::write(dir.join("handoff.md"), "one\ntwo\n").unwrap();
+    let output = run(&dir, &["resume-context", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["apiVersion"], "exuno-task/v1");
+    assert_eq!(envelope["type"], "resume-context");
+    let data = &envelope["data"];
+    assert_eq!(data["phase"], "executing");
+    assert_eq!(data["current_task"]["id"], "1");
+    assert_eq!(data["current_task"]["title"], "First");
+    assert_eq!(data["progress"]["done"], 0);
+    assert_eq!(data["progress"]["total"], 2);
+    assert!(data["last_verify"].is_null());
+    assert_eq!(data["handoff"], "one\ntwo");
+    assert!(
+        data["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Continue task 1")
+    );
+}
+
+#[test]
+fn resume_context_makes_no_commit_and_applies_the_plan_guard() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rguard", PASS);
+    let before = fs::read_to_string(dir.join("state.json")).unwrap();
+    resume_text(&dir);
+    assert_eq!(fs::read_to_string(dir.join("state.json")).unwrap(), before);
+    assert_eq!(git_in(repo.path(), &["log", "--format=%s"]), "initial");
+
+    fs::write(dir.join("plan.md"), format!("{PLAN}\nmore\n")).unwrap();
+    let text = resume_text(&dir);
+    assert!(text.contains("\nPhase: awaiting_plan_approval\n"), "{text}");
+    assert_eq!(
+        last_line(&text),
+        "Next: Ask the user to approve plan.md, then run \"exuno task approve plan\"."
+    );
+}
+
+fn run_as(dir: &Path, session: &str, args: &[&str]) -> Output {
+    task()
+        .args(args)
+        .arg("--bundle")
+        .arg(dir)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn lifecycle_commands_record_the_calling_session() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "owner");
+    fs::write(dir.join("plan.md"), PLAN).unwrap();
+    assert!(
+        read_json(&dir.join("state.json"))["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(run_as(&dir, "s-one", &["submit-plan"]).status.success());
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["sessions"], serde_json::json!(["s-one"]));
+    let last = last_journal(&dir);
+    assert_eq!(last["cmd"], "claim");
+    assert_eq!(last["detail"]["sessions"], serde_json::json!(["s-one"]));
+    assert_eq!(last["from"], "awaiting_plan_approval");
+    assert_eq!(last["to"], "awaiting_plan_approval");
+
+    let version = state["version"].as_u64().unwrap();
+    assert!(run_as(&dir, "s-one", &["approve", "plan"]).status.success());
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["version"].as_u64().unwrap(), version + 1);
+    assert_eq!(last_journal(&dir)["cmd"], "approve-plan");
+
+    for args in [vec!["status"], vec!["resume-context"]] {
+        assert!(run_as(&dir, "s-two", &args).status.success());
+    }
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(
+        read_json(&dir.join("state.json"))["sessions"],
+        serde_json::json!(["s-one"])
+    );
+
+    assert_eq!(run_as(&dir, "s-two", &["verify"]).status.code(), Some(0));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["sessions"],
+        serde_json::json!(["s-two"])
+    );
+
+    let output = task()
+        .args(["next", "--bundle"])
+        .arg(&dir)
+        .env("CLAUDE_CODE_SESSION_ID", "outer")
+        .env("CODEX_SESSION_ID", "inner")
+        .env("CODEX_THREAD_ID", "inner")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        read_json(&dir.join("state.json"))["sessions"],
+        serde_json::json!(["outer", "inner"])
+    );
+
+    let version = read_json(&dir.join("state.json"))["version"]
+        .as_u64()
+        .unwrap();
+    let output = run_as(&dir, "s-failed", &["done", "9"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["sessions"], serde_json::json!(["outer", "inner"]));
+    assert_eq!(state["version"].as_u64().unwrap(), version);
+
+    assert_eq!(run_as(&dir, "s-two", &["verify"]).status.code(), Some(0));
+    assert_eq!(run_as(&dir, "s-two", &["done", "1"]).status.code(), Some(0));
+    assert!(run_as(&dir, "s-two", &["next"]).status.success());
+    assert_eq!(run_as(&dir, "s-two", &["verify"]).status.code(), Some(0));
+    assert_eq!(run_as(&dir, "s-two", &["done", "2"]).status.code(), Some(0));
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "awaiting_push_approval");
+    assert_eq!(state["sessions"], serde_json::json!(["s-two"]));
+
+    let output = run_as(&dir, "s-late", &["approve", "push"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "done");
+    assert_eq!(state["sessions"], serde_json::json!(["s-two"]));
+    assert_eq!(last_journal(&dir)["cmd"], "approve-push");
 }
