@@ -14,11 +14,11 @@ pub fn pushes(command: &str) -> Vec<Push> {
     let mut from = 0;
     while let Some(at) = find_git(command.as_bytes(), from) {
         match push_at(command, at) {
-            Some((push, end)) => {
+            Ok((push, end)) => {
                 found.push(push);
                 from = end;
             }
-            None => from = at + 1,
+            Err(stopped) => from = stopped.max(at + 1),
         }
     }
     found
@@ -50,7 +50,7 @@ fn find_git(bytes: &[u8], from: usize) -> Option<usize> {
         .map(|offset| from + offset)
 }
 
-fn push_at(command: &str, at: usize) -> Option<(Push, usize)> {
+fn push_at(command: &str, at: usize) -> Result<(Push, usize), usize> {
     let bytes = command.as_bytes();
     let starts_a_command = at.checked_sub(1).is_none_or(|before| {
         bytes
@@ -58,7 +58,7 @@ fn push_at(command: &str, at: usize) -> Option<(Push, usize)> {
             .is_some_and(|&byte| byte.is_ascii_whitespace() || b";&|(`/\\\"'".contains(&byte))
     });
     if !starts_a_command {
-        return None;
+        return Err(at + 1);
     }
     let mut pos = at + 3;
     if bytes
@@ -75,22 +75,23 @@ fn push_at(command: &str, at: usize) -> Option<(Push, usize)> {
     }
     let mut dirs = Vec::new();
     loop {
-        pos = after_whitespace(bytes, pos)?;
+        pos = after_whitespace(bytes, pos).ok_or(pos)?;
         if is_push(bytes, pos) {
-            return Some((Push { dirs }, pos + 4));
+            return Ok((Push { dirs }, pos + 4));
         }
         let end = word_end(bytes, pos);
-        let word = bytes.get(pos..end)?;
+        let word = bytes.get(pos..end).ok_or(end)?;
         match word {
             b"-C" | b"-c" => {
-                let (value, next) = value_at(command, after_whitespace(bytes, end)?)?;
+                let start = after_whitespace(bytes, end).ok_or(end)?;
+                let (value, next) = value_at(command, start).ok_or(start)?;
                 if word == b"-C" {
                     dirs.push(value.to_owned());
                 }
                 pos = next;
             }
             _ if is_option(word) => pos = end,
-            _ => return None,
+            _ => return Err(pos),
         }
     }
 }
@@ -248,10 +249,18 @@ mod tests {
             "git -C /x\\ y push",
             "git -C \"/x y\"/z push",
             "git --git-dir /x push",
+            "git -c \"git push\" status",
         ];
         for command in cases {
             assert!(pushes(command).is_empty(), "{command:?}");
         }
+    }
+
+    #[test]
+    fn a_failed_candidate_hands_back_where_it_stopped_reading() {
+        let command = format!("git{} status", " -c git".repeat(10_000));
+        assert_eq!(push_at(&command, 0), Err(command.len() - "status".len()));
+        assert!(pushes(&command).is_empty());
     }
 
     #[test]
