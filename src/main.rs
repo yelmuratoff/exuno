@@ -98,6 +98,7 @@ fn dispatch(command: Command, rest: &[String], style: &Style) -> Result<u8, Erro
                 cwd: std::env::current_dir().ok(),
                 var: &var,
                 payload: &task_payload,
+                home: &task_home,
             };
             cli::task::run(rest, &env, style, stdout, stderr)
         }
@@ -470,6 +471,10 @@ fn task_payload() -> std::io::Result<Vec<u8>> {
         .take(cli::task::PAYLOAD_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn task_home() -> Option<String> {
+    paths::Paths::for_disk_root(".").home().map(str::to_string)
 }
 
 /// A variable holding one path, translated from Git Bash's spelling on Windows.

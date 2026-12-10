@@ -101,6 +101,8 @@ pub struct Env<'a> {
     pub var: &'a dyn Fn(&str) -> Option<String>,
     /// Reads the hook payload from stdin, at most `PAYLOAD_LIMIT + 1` bytes.
     pub payload: &'a dyn Fn() -> std::io::Result<Vec<u8>>,
+    /// The user's home directory, resolved only when asked.
+    pub home: &'a dyn Fn() -> Option<String>,
 }
 
 pub fn run(
@@ -170,7 +172,7 @@ fn host_hook(
         task::warn(err, "exuno task hook: the payload is larger than 8 MiB");
         return Ok(0);
     }
-    if let Some(response) = host::respond(host, &bytes, err) {
+    if let Some(response) = host::respond(host, &bytes, env.home, err) {
         put(out, format!("{response}\n").as_bytes())?;
     }
     Ok(0)
@@ -271,6 +273,10 @@ mod tests {
         None
     }
 
+    fn no_home() -> Option<String> {
+        None
+    }
+
     #[test]
     fn a_host_hook_with_a_stray_argument_reads_nothing_and_exits_0() {
         let payload = || -> std::io::Result<Vec<u8>> { panic!("the payload was read") };
@@ -278,6 +284,7 @@ mod tests {
             cwd: None,
             var: &no_var,
             payload: &payload,
+            home: &no_home,
         };
         for word in ["--json", "--cwd", "--help", "extra"] {
             let mut out: Vec<u8> = Vec::new();
@@ -298,6 +305,7 @@ mod tests {
             cwd: None,
             var: &no_var,
             payload,
+            home: &no_home,
         };
         let mut out: Vec<u8> = Vec::new();
         let mut err: Vec<u8> = Vec::new();

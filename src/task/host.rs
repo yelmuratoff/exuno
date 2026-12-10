@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::error::Error;
 use crate::task::bundle::repo_root;
 use crate::task::hook::{self, StopRequest};
-use crate::task::{Call, warn};
+use crate::task::{Call, push, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
@@ -64,18 +64,70 @@ fn background_agents(host: Host, payload: &Map<String, Value>) -> u32 {
     u32::try_from(agents).unwrap_or(u32::MAX)
 }
 
+fn pre_tool_use(
+    host: Host,
+    payload: &Map<String, Value>,
+    cwd: &str,
+    home: &dyn Fn() -> Option<String>,
+    warn: &mut dyn Write,
+) -> Option<Value> {
+    let command = payload.get("tool_input")?.get("command")?.as_str()?;
+    let pushes = push::pushes(command);
+    if pushes.is_empty() {
+        return None;
+    }
+    let mut directories: Vec<String> = Vec::new();
+    for directory in pushes
+        .iter()
+        .filter_map(|push| push::directory(cwd, push, home))
+        .chain([cwd.to_owned()])
+    {
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    let decision = match host {
+        Host::Claude => "ask",
+        Host::Codex => "deny",
+    };
+    for directory in &directories {
+        let mut call = Call {
+            cwd: Path::new(directory),
+            bundle: None,
+            warn: &mut *warn,
+        };
+        let text = hook::pre_push(&mut call).text;
+        if !text.is_empty() {
+            return Some(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": text,
+                }
+            }));
+        }
+    }
+    None
+}
+
 /// The response for one hook payload, or `None` when the host should carry on.
 ///
 /// Never fails: a payload it cannot use puts one `exuno task hook: ...` line on
-/// `warn` and gives `None`.
-pub fn respond(host: Host, payload: &[u8], warn: &mut dyn Write) -> Option<Value> {
+/// `warn` and gives `None`. `home` is asked only when a `git push` in a
+/// `PreToolUse` command names a `-C` directory that starts with `~`.
+pub fn respond(
+    host: Host,
+    payload: &[u8],
+    home: &dyn Fn() -> Option<String>,
+    warn: &mut dyn Write,
+) -> Option<Value> {
     let Ok(Value::Object(payload)) = serde_json::from_slice::<Value>(payload) else {
         return refuse(warn, "the payload is not a JSON object");
     };
     let Some(name) = text_field(&payload, "hook_event_name") else {
         return refuse(warn, "the payload has no hook_event_name");
     };
-    if !matches!(name, "SessionStart" | "Stop") {
+    if !matches!(name, "SessionStart" | "Stop" | "PreToolUse") {
         return refuse(
             warn,
             &format!("no answer for the event {}", name.escape_debug()),
@@ -84,6 +136,9 @@ pub fn respond(host: Host, payload: &[u8], warn: &mut dyn Write) -> Option<Value
     let Some(cwd) = text_field(&payload, "cwd") else {
         return refuse(warn, "the payload has no cwd");
     };
+    if name == "PreToolUse" {
+        return pre_tool_use(host, &payload, cwd, home, warn);
+    }
     let event = match (name, payload.get("source").and_then(Value::as_str)) {
         ("Stop", _) => Event::Stop,
         (_, Some(source)) => Event::SessionStart { source },
@@ -126,9 +181,13 @@ pub fn respond(host: Host, payload: &[u8], warn: &mut dyn Write) -> Option<Value
 mod tests {
     use super::*;
 
+    fn no_home() -> Option<String> {
+        None
+    }
+
     fn refused(payload: &[u8]) -> String {
         let mut warn = Vec::new();
-        assert_eq!(respond(Host::Claude, payload, &mut warn), None);
+        assert_eq!(respond(Host::Claude, payload, &no_home, &mut warn), None);
         String::from_utf8(warn).unwrap()
     }
 
@@ -201,6 +260,23 @@ mod tests {
         assert_eq!(
             refused(&[0xff, 0xfe]),
             "exuno task hook: the payload is not a JSON object\n"
+        );
+    }
+
+    #[test]
+    fn a_pre_tool_use_payload_without_a_push_answers_nothing_and_says_nothing() {
+        for payload in [
+            r#"{"hook_event_name":"PreToolUse","cwd":"/w"}"#,
+            r#"{"hook_event_name":"PreToolUse","cwd":"/w","tool_input":null}"#,
+            r#"{"hook_event_name":"PreToolUse","cwd":"/w","tool_input":{"command":7}}"#,
+            r#"{"hook_event_name":"PreToolUse","cwd":"/w","tool_input":{"command":"git status"}}"#,
+            r#"{"hook_event_name":"PreToolUse","cwd":"/w","tool_input":{"file_path":"a","content":"git push"}}"#,
+        ] {
+            assert_eq!(refused(payload.as_bytes()), "", "{payload}");
+        }
+        assert_eq!(
+            refused(br#"{"hook_event_name":"PreToolUse","tool_input":{"command":"git push"}}"#),
+            "exuno task hook: the payload has no cwd\n"
         );
     }
 }

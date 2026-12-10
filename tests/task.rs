@@ -3360,3 +3360,241 @@ fn task_help_lists_the_host_hook() {
         "{help}"
     );
 }
+
+/// A PreToolUse payload for `host` whose shell command is `command`, run in `cwd`.
+fn push_event(host: &str, cwd: &Path, command: &str) -> String {
+    let mut event = payload(&format!("{host}-pre-tool-use"), cwd);
+    event["tool_input"]["command"] = Value::from(command);
+    event.to_string()
+}
+
+fn gate(decision: &str, reason: &str) -> Value {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    })
+}
+
+const EXECUTING: &str = "A task bundle is executing; pushing needs the user's approval.";
+
+#[test]
+fn host_hook_pre_tool_use_asks_on_claude_and_denies_on_codex() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hostpush");
+    for (host, decision) in [("claude", "ask"), ("codex", "deny")] {
+        let event = payload(&format!("{host}-pre-tool-use"), repo.path());
+        let output = host_hook(host, &event.to_string());
+        assert_eq!(response(&output), gate(decision, EXECUTING), "{host}");
+        assert_eq!(stderr(&output), "", "{host}");
+    }
+
+    for id in ["1", "2", "3"] {
+        complete(&dir, id);
+    }
+    assert_eq!(
+        response(&host_hook(
+            "claude",
+            &push_event("claude", repo.path(), "git push")
+        )),
+        gate(
+            "ask",
+            "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again."
+        )
+    );
+
+    assert!(run(&dir, &["approve", "push"]).status.success());
+    silent(
+        &host_hook("claude", &push_event("claude", repo.path(), "git push")),
+        "after approve push",
+    );
+}
+
+#[test]
+fn host_hook_pre_tool_use_is_silent_without_a_push_or_a_bundle() {
+    let repo = temp_repo();
+    let plain = tempfile::tempdir().unwrap();
+    for host in ["claude", "codex"] {
+        silent(
+            &host_hook(host, &push_event(host, repo.path(), "git push")),
+            "no bundle",
+        );
+        silent(
+            &host_hook(host, &push_event(host, plain.path(), "git push")),
+            "no repository",
+        );
+    }
+
+    let _dir = three_task_bundle(&repo, "hostother");
+    for command in [
+        "git status",
+        "echo git pushover",
+        "git log --grep push",
+        "git push-foo",
+        "git stash push",
+        "",
+    ] {
+        silent(
+            &host_hook("claude", &push_event("claude", repo.path(), command)),
+            command,
+        );
+    }
+    for input in [
+        serde_json::json!({ "file_path": "notes.txt", "content": "git push" }),
+        serde_json::json!({ "command": 7 }),
+        serde_json::json!("git push"),
+        Value::Null,
+    ] {
+        let mut event = payload("claude-pre-tool-use", repo.path());
+        event["tool_input"] = input;
+        let stdin = event.to_string();
+        silent(&host_hook("claude", &stdin), &stdin);
+    }
+}
+
+#[test]
+fn host_hook_pre_tool_use_checks_the_directory_the_push_names() {
+    let repo = temp_repo();
+    let _dir = three_task_bundle(&repo, "hostdir");
+    let session = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let native = repo.path().to_str().unwrap();
+    let slashed = common::engine_path(repo.path());
+    let parent = repo.path().parent().unwrap();
+    let name = repo.path().file_name().unwrap().to_str().unwrap();
+    let elsewhere = other.path().to_str().unwrap();
+
+    for command in [
+        format!("git -C \"{native}\" push"),
+        format!("git -C '{native}' push origin main"),
+        format!("git -C \"{slashed}\" push"),
+        format!("git -C \"{}\" -C {name} push", parent.to_str().unwrap()),
+        format!("git -C \"{elsewhere}\" status && git -C \"{native}\" push"),
+        format!("git push && git -C \"{native}\" push"),
+    ] {
+        let output = host_hook("claude", &push_event("claude", session.path(), &command));
+        assert_eq!(response(&output), gate("ask", EXECUTING), "{command}");
+    }
+    let relative = host_hook(
+        "codex",
+        &push_event("codex", parent, &format!("git -C {name} push")),
+    );
+    assert_eq!(response(&relative), gate("deny", EXECUTING));
+
+    for command in [
+        format!("git -C \"{native}\" status"),
+        format!("git -C \"{elsewhere}\" push"),
+        format!("git -C \"{native}\" status && git push"),
+    ] {
+        silent(
+            &host_hook("claude", &push_event("claude", session.path(), &command)),
+            &command,
+        );
+    }
+
+    let outer = tempfile::tempdir().unwrap();
+    let spaced = outer.path().join("with space");
+    fs::create_dir(&spaced).unwrap();
+    git_in(&spaced, &["init", "--quiet"]);
+    let init = task()
+        .args(["init", "--slug", "hostspace", "--verify", PASS, "--cwd"])
+        .arg(&spaced)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", stderr(&init));
+    let spaced_dir = PathBuf::from(stdout(&init).trim());
+    fs::write(spaced_dir.join("plan.md"), THREE).unwrap();
+    for args in [vec!["submit-plan"], vec!["approve", "plan"]] {
+        assert!(run(&spaced_dir, &args).status.success(), "{args:?}");
+    }
+    let spaced_text = spaced.to_str().unwrap();
+    let command = format!("git -C \"{spaced_text}\" push");
+    let output = host_hook("claude", &push_event("claude", session.path(), &command));
+    assert_eq!(response(&output), gate("ask", EXECUTING), "{command}");
+
+    let start = host_hook(
+        "claude",
+        &payload("claude-session-start", &spaced).to_string(),
+    );
+    assert!(
+        response(&start)["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+}
+
+#[test]
+fn host_hook_pre_tool_use_falls_back_to_the_session_directory() {
+    let repo = temp_repo();
+    let _dir = three_task_bundle(&repo, "hostfallback");
+    for command in [
+        "git -C \"$PWD\" push",
+        "git -C \"$(git rev-parse --show-toplevel)\" push",
+        "git -C /exuno-task-tests-absent-directory push",
+    ] {
+        let output = host_hook("claude", &push_event("claude", repo.path(), command));
+        assert_eq!(response(&output), gate("ask", EXECUTING), "{command}");
+    }
+}
+
+#[test]
+fn host_hook_pre_tool_use_reads_a_tilde_from_the_home_directory() {
+    let repo = temp_repo();
+    let _dir = three_task_bundle(&repo, "hosthome");
+    let session = tempfile::tempdir().unwrap();
+    let parent = repo.path().parent().unwrap();
+    let name = repo.path().file_name().unwrap().to_str().unwrap();
+    let at_home = |home: &Path, command: &str| {
+        task()
+            .args(["hook", "claude"])
+            .env("HOME", home)
+            .env_remove("MSYSTEM")
+            .write_stdin(push_event("claude", session.path(), command))
+            .output()
+            .unwrap()
+    };
+
+    for command in [
+        format!("git -C ~/{name} push"),
+        format!("git -C \"~/{name}\" push"),
+    ] {
+        assert_eq!(
+            response(&at_home(parent, &command)),
+            gate("ask", EXECUTING),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        response(&at_home(repo.path(), "git -C ~ push")),
+        gate("ask", EXECUTING)
+    );
+    silent(
+        &at_home(session.path(), &format!("git -C ~/{name} push")),
+        "another home",
+    );
+}
+
+#[test]
+fn host_hook_pre_tool_use_asks_when_the_state_cannot_be_read() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hostunreadable");
+    fs::write(dir.join("state.json"), "{ not json").unwrap();
+    let answer = response(&host_hook(
+        "codex",
+        &push_event("codex", repo.path(), "git push"),
+    ));
+    assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+    let reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.starts_with("exuno task could not read the task state ("),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("); pushing needs the user's approval."),
+        "{reason}"
+    );
+}

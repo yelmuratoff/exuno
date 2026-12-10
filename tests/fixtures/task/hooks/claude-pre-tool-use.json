@@ -1,0 +1,13 @@
+{
+  "session_id": "session-0001",
+  "transcript_path": "/work/transcripts/session-0001.jsonl",
+  "cwd": "/work/demo",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git push origin main",
+    "description": "Push the branch"
+  },
+  "tool_use_id": "tool-0001"
+}
