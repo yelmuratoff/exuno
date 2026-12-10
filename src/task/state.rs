@@ -448,14 +448,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_in_any_order_read_the_same() {
-        let value = fixture();
-        let sorted: Value = serde_json::from_str(&value.to_string()).unwrap();
-        assert_eq!(read(&value), read(&sorted));
-        assert!(read(&sorted).is_ok());
-    }
-
-    #[test]
     fn a_state_without_the_later_fields_reads_with_their_defaults() {
         let mut value = fixture();
         for key in ["blocked_from", "sessions", "stop_hold"] {

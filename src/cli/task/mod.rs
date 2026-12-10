@@ -231,6 +231,18 @@ mod tests {
     }
 
     #[test]
+    fn host_sessions_reads_each_variable_on_its_own() {
+        for only in [
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_SESSION_ID",
+            "CODEX_THREAD_ID",
+        ] {
+            let var = |name: &str| (name == only).then(|| format!("{only}-id"));
+            assert_eq!(host_sessions(&var), [format!("{only}-id")], "{only}");
+        }
+    }
+
+    #[test]
     fn task_is_not_a_notice_command() {
         assert!(!crate::cli::notice::wants_notice("task"));
     }

@@ -187,7 +187,12 @@ mod tests {
 
     #[test]
     fn the_windows_command_tail_refuses_a_line_break_inside_the_command() {
-        for command in ["echo one\nexit 3", "echo one\r\nexit 3"] {
+        for command in [
+            "echo one\nexit 3",
+            "echo one\r\nexit 3",
+            "echo one\rexit 3",
+            "\nexit 3",
+        ] {
             let refused = command_tail(command);
             assert!(
                 matches!(&refused, Err(Error::TaskUsage(message)) if message.contains("more than one line")),

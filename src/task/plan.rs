@@ -9,8 +9,7 @@ use crate::paths::DiskText;
 /// Task ids and titles from `Task <id>` headings of any level, in document order.
 ///
 /// An id is letters and digits joined by dots and must contain a digit; headings
-/// inside fenced code blocks are ignored. This is the grammar of the
-/// subagent-driven-development `task-brief` script.
+/// inside fenced code blocks are ignored.
 ///
 /// Fails with `Error::TaskUsage` naming the line of a code fence that never closes,
 /// because it would hide every later task.
@@ -154,7 +153,7 @@ Task 4: not a heading
     }
 
     #[test]
-    fn headings_match_exactly_what_the_two_patterns_matched() {
+    fn a_heading_is_a_task_only_in_these_spellings() {
         let cases: [(&str, Option<(&str, &str)>); 20] = [
             ("#\tTask\t7:\tTabbed", Some(("7", "Tabbed"))),
             ("######## Task 9: eight hashes", Some(("9", "eight hashes"))),

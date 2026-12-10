@@ -25,6 +25,10 @@ fn task() -> Command {
     for var in SESSION_VARS {
         command.env_remove(var);
     }
+    command.env(
+        "XDG_CONFIG_HOME",
+        std::env::temp_dir().join("exuno-task-tests-absent-xdg-config"),
+    );
     command.current_dir(std::env::temp_dir()).arg("task");
     command
 }
@@ -311,6 +315,10 @@ fn git_in(repo: &Path, args: &[&str]) -> String {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", &absent)
         .env("GIT_CONFIG_SYSTEM", &absent)
+        .env(
+            "XDG_CONFIG_HOME",
+            std::env::temp_dir().join("exuno-task-tests-absent-xdg-config"),
+        )
         .output()
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
@@ -380,6 +388,16 @@ fn init_creates_bundle_with_planning_state() {
     assert!(entry["task"].is_null());
     let ts = entry["ts"].as_str().unwrap();
     assert_eq!(ts.len(), 20);
+    assert!(
+        ts.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            19 => b == b'Z',
+            _ => b.is_ascii_digit(),
+        }),
+        "{ts}"
+    );
     assert!(exuno::task::clock::parse_rfc3339(ts).is_some(), "{ts}");
 }
 
@@ -423,6 +441,11 @@ fn init_rejects_invalid_slug() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{slug:?}");
+        assert!(
+            stderr(&output).contains("must be lowercase letters, digits and single hyphens"),
+            "{slug:?}: {}",
+            stderr(&output)
+        );
     }
 }
 
@@ -1199,8 +1222,14 @@ fn verify_timeout_ends_the_whole_process_tree() {
         marker.display()
     );
     let dir = verified_bundle(&repo, "vtree", &command);
+    let started = std::time::Instant::now();
     let output = run(&dir, &["verify", "--timeout", "1"]);
     assert_eq!(output.status.code(), Some(124), "{}", stderr(&output));
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
     std::thread::sleep(std::time::Duration::from_secs(8));
     assert!(!marker.exists());
 }
@@ -1871,6 +1900,50 @@ fn lifecycle_commands_record_the_calling_session() {
     assert_eq!(state["phase"], "done");
     assert_eq!(state["sessions"], serde_json::json!(["s-two"]));
     assert_eq!(last_journal(&dir)["cmd"], "approve-push");
+}
+
+#[test]
+fn every_claiming_command_records_a_new_session() {
+    let repo = temp_repo();
+    git_in(repo.path(), &["checkout", "-q", "-b", "feat/demo"]);
+    let dir = bundle(&repo, "claims");
+    fs::write(dir.join("plan.md"), PLAN).unwrap();
+    fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+
+    for (session, args) in [
+        ("s-submit", &["submit-plan"][..]),
+        ("s-approve", &["approve", "plan"]),
+        ("s-next", &["next"]),
+        ("s-block", &["block", "--reason", "x"]),
+        ("s-resume", &["resume"]),
+        ("s-verify", &["verify"]),
+        ("s-done", &["done", "1"]),
+        (
+            "s-checkpoint",
+            &[
+                "checkpoint",
+                "--task",
+                "1",
+                "--message",
+                "m",
+                "--paths",
+                "a.txt",
+            ],
+        ),
+    ] {
+        let output = run_as(&dir, session, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            read_json(&dir.join("state.json"))["sessions"],
+            serde_json::json!([session]),
+            "{args:?}"
+        );
+    }
 }
 
 fn feature_bundle(repo: &Project, slug: &str) -> PathBuf {
