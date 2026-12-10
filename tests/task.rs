@@ -584,3 +584,444 @@ fn init_prints_the_bundle_path_with_forward_slashes() {
         8
     );
 }
+
+const PLAN: &str = "\
+# demo plan
+
+### Task 1: First
+do first
+
+### Task 2: Second
+do second
+";
+
+fn approved_bundle(repo: &Project, slug: &str) -> PathBuf {
+    let dir = bundle(repo, slug);
+    fs::write(dir.join("plan.md"), PLAN).unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    dir
+}
+
+fn git_hash(repo: &Path, file: &Path) -> String {
+    git_in(repo, &["hash-object", file.to_str().unwrap()])
+}
+
+fn mark_every_task_done(dir: &Path) {
+    let mut state = read_json(&dir.join("state.json"));
+    for task in state["tasks"].as_array_mut().unwrap() {
+        task["status"] = Value::from("done");
+    }
+    state["current_task"] = Value::Null;
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+fn last_journal(dir: &Path) -> Value {
+    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    serde_json::from_str(journal.lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn approve_plan_records_hash_and_tasks() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "demo");
+
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "executing");
+    assert_eq!(
+        state["plan_hash"].as_str().unwrap(),
+        git_hash(repo.path(), &dir.join("plan.md"))
+    );
+    let tasks = state["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["id"], "1");
+    assert_eq!(tasks[0]["title"], "First");
+    assert_eq!(tasks[0]["status"], "pending");
+    assert_eq!(tasks[1]["id"], "2");
+
+    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    let cmds: Vec<Value> = journal
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["cmd"].clone())
+        .collect();
+    assert_eq!(cmds, ["init", "submit-plan", "approve-plan"]);
+}
+
+#[test]
+fn approve_plan_reads_a_crlf_plan() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "crlf");
+    fs::write(dir.join("plan.md"), PLAN.replace('\n', "\r\n")).unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    let output = run(&dir, &["approve", "plan"]);
+    assert_eq!(
+        stdout(&output),
+        "executing (2 tasks)\n",
+        "{}",
+        stderr(&output)
+    );
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["tasks"][0]["title"], "First");
+    assert_eq!(state["tasks"][1]["id"], "2");
+}
+
+#[test]
+fn approve_plan_without_task_headings_exits_2() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "empty");
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    let output = run(&dir, &["approve", "plan"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("### Task <id>:"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+}
+
+#[test]
+fn next_refuses_before_approval_exit_3() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "early");
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+}
+
+#[test]
+fn editing_plan_after_approval_reverts_phase() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "edited");
+    fs::write(dir.join("plan.md"), format!("{PLAN}\nextra line\n")).unwrap();
+
+    let output = run(&dir, &["next"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        stderr(&output)
+            .contains("plan.md changed since approval; ask the user to approve it again"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+    let last = last_journal(&dir);
+    assert_eq!(last["cmd"], "plan-changed");
+    assert_eq!(last["from"], "executing");
+    assert_eq!(last["to"], "awaiting_plan_approval");
+
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    assert!(run(&dir, &["next"]).status.success());
+}
+
+#[test]
+fn status_reports_reverted_phase_after_plan_edit() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "status-edit");
+    fs::write(dir.join("plan.md"), "# changed\n").unwrap();
+
+    let output = run(&dir, &["status", "--json"]);
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        envelope["data"]["bundles"][0]["phase"],
+        "awaiting_plan_approval"
+    );
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+}
+
+#[test]
+fn reapproval_keeps_status_of_tasks_that_remain() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "reapprove");
+    assert!(run(&dir, &["next"]).status.success());
+    fs::write(dir.join("plan.md"), format!("{PLAN}\nmore\n")).unwrap();
+    assert_eq!(run(&dir, &["status"]).status.code(), Some(0));
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["tasks"][0]["status"], "in_progress");
+    assert_eq!(state["current_task"], "1");
+}
+
+#[test]
+fn next_returns_first_pending_task() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "select");
+
+    let output = run(&dir, &["next"]);
+    assert!(output.status.success());
+    assert_eq!(stdout(&output).trim(), "1");
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["current_task"], "1");
+    assert_eq!(state["tasks"][0]["status"], "in_progress");
+    assert_eq!(state["phase"], "executing");
+
+    let output = run(&dir, &["next", "--json"]);
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["type"], "next");
+    assert_eq!(envelope["data"]["task"]["id"], "1");
+    assert_eq!(envelope["data"]["task"]["title"], "First");
+
+    let mut state = read_json(&dir.join("state.json"));
+    state["tasks"][0]["status"] = Value::from("done");
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    let output = run(&dir, &["next"]);
+    assert_eq!(stdout(&output).trim(), "2");
+    assert_eq!(read_json(&dir.join("state.json"))["current_task"], "2");
+}
+
+#[test]
+fn reapproval_with_a_pending_task_keeps_executing() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "keep-rest");
+    fs::write(dir.join("plan.md"), format!("{PLAN}\nmore\n")).unwrap();
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "executing");
+}
+
+#[test]
+fn resume_into_executing_without_pending_tasks_moves_to_awaiting_push_approval() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "resume-done");
+    assert!(
+        run(&dir, &["block", "--reason", "waiting"])
+            .status
+            .success()
+    );
+    mark_every_task_done(&dir);
+
+    let output = run(&dir, &["resume"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "awaiting_push_approval\n");
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "awaiting_push_approval");
+    assert!(state["blocked_from"].is_null());
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "resume");
+    assert_eq!(entry["to"], "awaiting_push_approval");
+}
+
+#[test]
+fn next_without_pending_tasks_changes_nothing() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "all-done");
+    mark_every_task_done(&dir);
+    let before = fs::read_to_string(dir.join("state.json")).unwrap();
+
+    let output = run(&dir, &["next"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    let output = run(&dir, &["next", "--json"]);
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["data"]["task"].is_null());
+    assert_eq!(fs::read_to_string(dir.join("state.json")).unwrap(), before);
+}
+
+#[test]
+fn illegal_transition_lists_allowed_commands() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "illegal");
+    assert!(run(&dir, &["submit-plan"]).status.success());
+
+    let output = run(&dir, &["submit-plan"]);
+    assert_eq!(output.status.code(), Some(3));
+    let text = stderr(&output);
+    assert!(text.contains("awaiting_plan_approval"), "{text}");
+    assert!(text.contains("approve plan"), "{text}");
+    assert!(text.contains("block"), "{text}");
+    assert!(!text.contains("next"), "{text}");
+}
+
+#[test]
+fn block_and_resume_round_trip_to_previous_phase() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "blocking");
+
+    let output = run(&dir, &["block", "--reason", "waiting on credentials"]);
+    assert!(output.status.success());
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "blocked");
+    assert_eq!(state["blocked_from"], "executing");
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert_eq!(
+        run(&dir, &["block", "--reason", "again"]).status.code(),
+        Some(3)
+    );
+
+    assert!(run(&dir, &["resume"]).status.success());
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["phase"], "executing");
+    assert!(state["blocked_from"].is_null());
+    assert_eq!(run(&dir, &["resume"]).status.code(), Some(3));
+}
+
+#[test]
+fn approve_plan_with_unclosed_fence_exits_2_naming_the_line() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "fence");
+    fs::write(
+        dir.join("plan.md"),
+        "### Task 1: A\nbody\n```\n### Task 2: B\n",
+    )
+    .unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    let output = run(&dir, &["approve", "plan"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("line 3"), "{}", stderr(&output));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+}
+
+#[test]
+fn approve_plan_with_duplicate_task_ids_exits_2() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "dupes");
+    fs::write(dir.join("plan.md"), "### Task 1: A\n### Task 1: B\n").unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    let output = run(&dir, &["approve", "plan"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("more than one heading for Task 1"));
+}
+
+#[test]
+fn missing_plan_file_in_executing_reverts_phase() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "no-plan");
+    fs::remove_file(dir.join("plan.md")).unwrap();
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+}
+
+#[test]
+fn block_with_empty_reason_exits_2() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "empty-reason");
+    assert_eq!(
+        run(&dir, &["block", "--reason", "  "]).status.code(),
+        Some(2)
+    );
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "executing");
+}
+
+#[test]
+fn resume_without_blocked_from_exits_1() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "no-origin");
+    assert!(run(&dir, &["block", "--reason", "stuck"]).status.success());
+    let mut state = read_json(&dir.join("state.json"));
+    state["blocked_from"] = Value::Null;
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    assert_eq!(run(&dir, &["resume"]).status.code(), Some(1));
+}
+
+#[test]
+fn state_without_blocked_from_still_loads() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "legacy");
+    let mut state = read_json(&dir.join("state.json"));
+    state.as_object_mut().unwrap().remove("blocked_from");
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    assert!(run(&dir, &["status"]).status.success());
+}
+
+#[test]
+fn abandon_works_from_every_non_terminal_phase() {
+    let repo = temp_repo();
+    let planning = bundle(&repo, "a-planning");
+    let awaiting_plan = bundle(&repo, "a-awaiting-plan");
+    assert!(run(&awaiting_plan, &["submit-plan"]).status.success());
+    let blocked = approved_bundle(&repo, "a-blocked");
+    assert!(
+        run(&blocked, &["block", "--reason", "waiting"])
+            .status
+            .success()
+    );
+    let edited = approved_bundle(&repo, "a-edited");
+    fs::write(edited.join("plan.md"), "# rewritten\n").unwrap();
+    let awaiting_push = approved_bundle(&repo, "a-awaiting-push");
+    mark_every_task_done(&awaiting_push);
+    assert!(
+        run(&awaiting_push, &["block", "--reason", "x"])
+            .status
+            .success()
+    );
+    assert!(run(&awaiting_push, &["resume"]).status.success());
+    assert_eq!(
+        read_json(&awaiting_push.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+
+    for dir in [&planning, &awaiting_plan, &blocked, &edited, &awaiting_push] {
+        let output = run(dir, &["abandon", "--reason", "dropped"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let state = read_json(&dir.join("state.json"));
+        assert_eq!(state["phase"], "abandoned", "{}", dir.display());
+        assert!(state["blocked_from"].is_null());
+    }
+
+    let finished = approved_bundle(&repo, "a-done");
+    mark_every_task_done(&finished);
+    assert!(run(&finished, &["block", "--reason", "x"]).status.success());
+    assert!(run(&finished, &["resume"]).status.success());
+    assert!(run(&finished, &["approve", "push"]).status.success());
+    assert_eq!(
+        run(&finished, &["abandon", "--reason", "late"])
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(read_json(&finished.join("state.json"))["phase"], "done");
+}
+
+#[test]
+fn abandon_needs_a_non_empty_reason() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "a-reason");
+    assert_eq!(run(&dir, &["abandon"]).status.code(), Some(2));
+    let output = run(&dir, &["abandon", "--reason", "  "]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("--reason"), "{}", stderr(&output));
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "executing");
+}
+
+#[test]
+fn a_command_that_ends_a_bundle_claims_no_other_bundle() {
+    let repo = temp_repo();
+    let older = bundle(&repo, "older");
+    let newer = bundle(&repo, "newer");
+    fs::File::options()
+        .write(true)
+        .open(older.join(".last-active"))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+
+    let output = task()
+        .args(["abandon", "--reason", "dropped", "--cwd"])
+        .arg(repo.path())
+        .env("CLAUDE_CODE_SESSION_ID", "s-one")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(read_json(&newer.join("state.json"))["phase"], "abandoned");
+    let other = read_json(&older.join("state.json"));
+    assert_eq!(other["phase"], "planning");
+    assert!(other["sessions"].as_array().unwrap().is_empty());
+}

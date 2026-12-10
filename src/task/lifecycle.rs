@@ -1,5 +1,5 @@
-//! The bundle commands: `init` and `status`, and the guarded load every later
-//! command starts from.
+//! The bundle commands: `init`, `status`, the phase transitions, and the
+//! session claim, and the guarded load every command starts from.
 
 use std::fs;
 use std::hash::BuildHasher;
@@ -10,9 +10,12 @@ use crate::error::Error;
 use crate::paths::DiskText;
 use crate::task::bundle::{Bundle, repo_root};
 use crate::task::clock;
-use crate::task::plan::plan_hash;
-use crate::task::state::{JournalEntry, Phase, State};
+use crate::task::phase::Command;
+use crate::task::plan::{parse_tasks, plan_hash};
+use crate::task::state::{JournalEntry, Phase, State, Task, TaskStatus};
 use crate::task::{Call, Output};
+
+const PLAN_CHANGED: &str = "plan.md changed since approval; ask the user to approve it again";
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
@@ -138,6 +141,13 @@ impl Loaded {
             Loaded::Ready(state) | Loaded::Reverted(state) => state,
         }
     }
+
+    pub(crate) fn into_ready(self) -> Result<State, Error> {
+        match self {
+            Loaded::Ready(state) => Ok(state),
+            Loaded::Reverted(_) => Err(Error::TaskIllegalTransition(PLAN_CHANGED.to_owned())),
+        }
+    }
 }
 
 /// Loads the bundle; an executing bundle whose `plan.md` no longer matches the
@@ -186,4 +196,286 @@ pub(crate) fn journal(
         task,
         detail,
     }
+}
+
+pub(crate) fn target(state: &State, cmd: Command) -> Result<Phase, Error> {
+    if !state.phase.allows(cmd) {
+        let allowed: Vec<&str> = state
+            .phase
+            .allowed_commands()
+            .into_iter()
+            .map(Command::name)
+            .collect();
+        let allowed = if allowed.is_empty() {
+            "none".to_owned()
+        } else {
+            allowed.join(", ")
+        };
+        return Err(Error::TaskIllegalTransition(format!(
+            "{} is not allowed in phase {}; allowed: {allowed}",
+            cmd.name(),
+            state.phase.as_str()
+        )));
+    }
+    state
+        .phase
+        .after(cmd, state.blocked_from)
+        .ok_or_else(|| Error::task_internal("blocked bundle has no recorded previous phase"))
+}
+
+fn settle(to: Phase, tasks: &[Task]) -> Phase {
+    if to == Phase::Executing && tasks.iter().all(|task| task.status == TaskStatus::Done) {
+        Phase::AwaitingPushApproval
+    } else {
+        to
+    }
+}
+
+fn phase_output(kind: &'static str, phase: Phase) -> Output {
+    Output {
+        kind,
+        data: json!({ "phase": phase.as_str() }),
+        text: phase.as_str().to_owned(),
+        code: 0,
+    }
+}
+
+pub fn submit_plan(call: &mut Call) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let to = target(&state, Command::SubmitPlan)?;
+    let mut next = state.clone();
+    next.phase = to;
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::SubmitPlan.journal_name(),
+            state.phase,
+            to,
+            None,
+            json!({}),
+        ),
+    )?;
+    Ok(phase_output("submit-plan", to))
+}
+
+pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let to = target(&state, Command::ApprovePlan)?;
+
+    let plan = bundle.dir().join("plan.md");
+    let hash = plan_hash(&plan)?;
+    let parsed = parse_tasks(&fs::read_to_string(&plan).map_err(Error::task_internal)?)?;
+    if parsed.is_empty() {
+        return Err(Error::TaskUsage(
+            "no `### Task <id>:` headings were found in plan.md".to_owned(),
+        ));
+    }
+    let mut tasks: Vec<Task> = Vec::new();
+    for (id, title) in parsed {
+        if tasks.iter().any(|task| task.id == id) {
+            return Err(Error::TaskUsage(format!(
+                "plan.md has more than one heading for Task {id}"
+            )));
+        }
+        let earlier = state.tasks.iter().find(|task| task.id == id);
+        tasks.push(Task {
+            id,
+            title,
+            status: earlier.map_or(TaskStatus::Pending, |task| task.status),
+            done_at: earlier.and_then(|task| task.done_at.clone()),
+            commit: earlier.and_then(|task| task.commit.clone()),
+        });
+    }
+
+    let to = settle(to, &tasks);
+    let mut next = state.clone();
+    next.phase = to;
+    next.plan_hash = Some(hash.clone());
+    next.current_task = state
+        .current_task
+        .clone()
+        .filter(|id| tasks.iter().any(|task| &task.id == id));
+    let count = tasks.len();
+    next.tasks = tasks;
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::ApprovePlan.journal_name(),
+            state.phase,
+            to,
+            None,
+            json!({ "plan_hash": hash, "tasks": count }),
+        ),
+    )?;
+    Ok(Output {
+        kind: "approve-plan",
+        data: json!({ "phase": to.as_str(), "plan_hash": hash, "tasks": count }),
+        text: format!("{} ({count} tasks)", to.as_str()),
+        code: 0,
+    })
+}
+
+pub fn approve_push(call: &mut Call) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let to = target(&state, Command::ApprovePush)?;
+    let mut next = state.clone();
+    next.phase = to;
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::ApprovePush.journal_name(),
+            state.phase,
+            to,
+            None,
+            json!({}),
+        ),
+    )?;
+    Ok(phase_output("approve-push", to))
+}
+
+pub fn next_task(call: &mut Call) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let phase = target(&state, Command::Next)?;
+    let Some(task) = state
+        .tasks
+        .iter()
+        .find(|task| task.status != TaskStatus::Done)
+        .cloned()
+    else {
+        return Ok(Output {
+            kind: "next",
+            data: json!({ "task": null }),
+            text: String::new(),
+            code: 0,
+        });
+    };
+    if task.status != TaskStatus::InProgress || state.current_task.as_deref() != Some(&task.id) {
+        let mut next = state.clone();
+        next.current_task = Some(task.id.clone());
+        if let Some(entry) = next.tasks.iter_mut().find(|entry| entry.id == task.id) {
+            entry.status = TaskStatus::InProgress;
+        }
+        bundle.commit(
+            state.version,
+            next,
+            journal(
+                Command::Next.name(),
+                state.phase,
+                phase,
+                Some(task.id.clone()),
+                json!({}),
+            ),
+        )?;
+    }
+    Ok(Output {
+        kind: "next",
+        data: json!({ "task": { "id": task.id, "title": task.title } }),
+        text: task.id,
+        code: 0,
+    })
+}
+
+pub fn block(call: &mut Call, reason: &str) -> Result<Output, Error> {
+    if reason.trim().is_empty() {
+        return Err(Error::TaskUsage("--reason must not be empty".to_owned()));
+    }
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let to = target(&state, Command::Block)?;
+    let mut next = state.clone();
+    next.phase = to;
+    next.blocked_from = Some(state.phase);
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::Block.name(),
+            state.phase,
+            to,
+            state.current_task.clone(),
+            json!({ "reason": reason.trim() }),
+        ),
+    )?;
+    Ok(phase_output("block", to))
+}
+
+/// Ends the bundle for good from any non-terminal phase, recording why. An
+/// executing bundle whose `plan.md` changed is abandoned from the reverted phase.
+pub fn abandon(call: &mut Call, reason: &str) -> Result<Output, Error> {
+    if reason.trim().is_empty() {
+        return Err(Error::TaskUsage("--reason must not be empty".to_owned()));
+    }
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_state();
+    let to = target(&state, Command::Abandon)?;
+    let mut next = state.clone();
+    next.phase = to;
+    next.blocked_from = None;
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::Abandon.name(),
+            state.phase,
+            to,
+            state.current_task.clone(),
+            json!({ "reason": reason.trim() }),
+        ),
+    )?;
+    Ok(phase_output("abandon", to))
+}
+
+/// Records `sessions` as the host session working on the resolved bundle.
+/// Changes nothing without session ids, on a finished bundle, or when the
+/// bundle already names the same session.
+pub fn claim(call: &mut Call, sessions: &[String]) -> Result<(), Error> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let bundle = Bundle::resolve(call)?;
+    let state = bundle.load()?;
+    if state.phase.is_terminal() || state.sessions == sessions {
+        return Ok(());
+    }
+    let mut next = state.clone();
+    next.sessions = sessions.to_vec();
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            "claim",
+            state.phase,
+            state.phase,
+            state.current_task.clone(),
+            json!({ "sessions": sessions }),
+        ),
+    )
+}
+
+pub fn resume(call: &mut Call) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = load_guarded(&bundle)?.into_ready()?;
+    let to = settle(target(&state, Command::Resume)?, &state.tasks);
+    let mut next = state.clone();
+    next.phase = to;
+    next.blocked_from = None;
+    bundle.commit(
+        state.version,
+        next,
+        journal(
+            Command::Resume.name(),
+            state.phase,
+            to,
+            state.current_task.clone(),
+            json!({}),
+        ),
+    )?;
+    Ok(phase_output("resume", to))
 }

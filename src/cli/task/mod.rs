@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
-use crate::task::{API_VERSION, Call, Output, lifecycle, transcript};
+use crate::task::{self, API_VERSION, Call, Output, lifecycle, transcript};
 
 use super::put;
 
@@ -114,9 +114,46 @@ pub fn run(
         bundle: parsed.bundle.as_deref(),
         warn: err,
     };
+    let claiming = claims(&parsed.action);
     let output = execute(parsed.action, &mut call)?;
+    if claiming && let Err(error) = lifecycle::claim(&mut call, &host_sessions(env.var)) {
+        task::warn(
+            call.warn,
+            &format!("warning: the session was not recorded on the bundle: {error}"),
+        );
+    }
     render(&output, parsed.json, out)?;
     Ok(output.code)
+}
+
+const SESSION_VARS: [&str; 3] = [
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+];
+
+fn host_sessions(var: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut sessions: Vec<String> = Vec::new();
+    for name in SESSION_VARS {
+        if let Some(id) = var(name)
+            && !id.is_empty()
+            && !sessions.contains(&id)
+        {
+            sessions.push(id);
+        }
+    }
+    sessions
+}
+
+fn claims(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SubmitPlan
+            | Action::ApprovePlan
+            | Action::Next
+            | Action::Block { .. }
+            | Action::Resume
+    )
 }
 
 fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
@@ -124,6 +161,13 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Help => unreachable!("run prints the help before it executes anything"),
         Action::Init { slug, verify } => lifecycle::init(call, &slug, &verify),
         Action::Status => lifecycle::status(call),
+        Action::SubmitPlan => lifecycle::submit_plan(call),
+        Action::ApprovePlan => lifecycle::approve_plan(call),
+        Action::ApprovePush => lifecycle::approve_push(call),
+        Action::Next => lifecycle::next_task(call),
+        Action::Block { reason } => lifecycle::block(call, &reason),
+        Action::Resume => lifecycle::resume(call),
+        Action::Abandon { reason } => lifecycle::abandon(call, &reason),
         Action::ContextUsage { transcript: file } => transcript::command(&file),
     }
 }
@@ -145,6 +189,20 @@ fn render(output: &Output, json: bool, out: &mut dyn Write) -> Result<(), Error>
 
 #[cfg(test)]
 mod tests {
+    use super::host_sessions;
+
+    #[test]
+    fn host_sessions_keeps_the_order_and_drops_empty_and_repeated_ids() {
+        let var = |name: &str| match name {
+            "CLAUDE_CODE_SESSION_ID" => Some("outer".to_owned()),
+            "CODEX_SESSION_ID" | "CODEX_THREAD_ID" => Some("inner".to_owned()),
+            _ => None,
+        };
+        assert_eq!(host_sessions(&var), ["outer", "inner"]);
+        let empty = |_: &str| Some(String::new());
+        assert!(host_sessions(&empty).is_empty());
+    }
+
     #[test]
     fn task_is_not_a_notice_command() {
         assert!(!crate::cli::notice::wants_notice("task"));

@@ -18,6 +18,13 @@ pub(super) enum Action {
     Help,
     Init { slug: String, verify: String },
     Status,
+    SubmitPlan,
+    ApprovePlan,
+    ApprovePush,
+    Next,
+    Block { reason: String },
+    Resume,
+    Abandon { reason: String },
     ContextUsage { transcript: PathBuf },
 }
 
@@ -91,6 +98,41 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         "status" => {
             reject_leftovers(command, &options, rest)?;
             Action::Status
+        }
+        "submit-plan" => {
+            reject_leftovers(command, &options, rest)?;
+            Action::SubmitPlan
+        }
+        "approve" => {
+            let action = match rest.first().map(String::as_str) {
+                Some("plan") => Action::ApprovePlan,
+                Some("push") => Action::ApprovePush,
+                _ => return Err(usage("approve needs plan or push")),
+            };
+            reject_leftovers(command, &options, &rest[1..])?;
+            action
+        }
+        "next" => {
+            reject_leftovers(command, &options, rest)?;
+            Action::Next
+        }
+        "resume" => {
+            reject_leftovers(command, &options, rest)?;
+            Action::Resume
+        }
+        "block" => {
+            let reason = take_one(&mut options, "--reason");
+            reject_leftovers(command, &options, rest)?;
+            Action::Block {
+                reason: reason.ok_or_else(|| usage("block needs --reason"))?,
+            }
+        }
+        "abandon" => {
+            let reason = take_one(&mut options, "--reason");
+            reject_leftovers(command, &options, rest)?;
+            Action::Abandon {
+                reason: reason.ok_or_else(|| usage("abandon needs --reason"))?,
+            }
         }
         "context-usage" => {
             let transcript = take_one(&mut options, "--transcript");
@@ -292,6 +334,32 @@ mod tests {
             "unknown option for status: --reason"
         );
         assert_eq!(refused(&["status", "extra"]), "unexpected argument: extra");
+    }
+
+    #[test]
+    fn approve_and_hook_need_their_second_word() {
+        assert_eq!(refused(&["approve"]), "approve needs plan or push");
+        assert_eq!(refused(&["approve", "later"]), "approve needs plan or push");
+        assert_eq!(
+            parse(&words(&["approve", "push"])).unwrap().action,
+            Action::ApprovePush
+        );
+        assert_eq!(
+            parse(&words(&["approve", "plan"])).unwrap().action,
+            Action::ApprovePlan
+        );
+    }
+
+    #[test]
+    fn block_and_abandon_need_a_reason() {
+        assert_eq!(refused(&["block"]), "block needs --reason");
+        assert_eq!(refused(&["abandon"]), "abandon needs --reason");
+        assert_eq!(
+            parse(&words(&["block", "--reason", ""])).unwrap().action,
+            Action::Block {
+                reason: String::new()
+            }
+        );
     }
 
     #[test]
