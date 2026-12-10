@@ -5,6 +5,7 @@ use std::path::Path;
 
 pub mod clock;
 pub mod phase;
+pub mod plan;
 pub mod state;
 pub mod transcript;
 
