@@ -22,11 +22,15 @@ pub(super) enum Action {
     ApprovePlan,
     ApprovePush,
     Next,
+    Verify { timeout: u64 },
+    Done { id: String },
     Block { reason: String },
     Resume,
     Abandon { reason: String },
     ContextUsage { transcript: PathBuf },
 }
+
+const DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 1200;
 
 enum Arity {
     Flag,
@@ -119,6 +123,24 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         "resume" => {
             reject_leftovers(command, &options, rest)?;
             Action::Resume
+        }
+        "verify" => {
+            let timeout = take_one(&mut options, "--timeout");
+            reject_leftovers(command, &options, rest)?;
+            let timeout = match timeout {
+                Some(value) => value
+                    .parse()
+                    .map_err(|_| usage(format!("--timeout needs a whole number, got {value}")))?,
+                None => DEFAULT_VERIFY_TIMEOUT_SECS,
+            };
+            Action::Verify { timeout }
+        }
+        "done" => {
+            let Some((id, extra)) = rest.split_first() else {
+                return Err(usage("done needs a task id"));
+            };
+            reject_leftovers(command, &options, extra)?;
+            Action::Done { id: id.clone() }
         }
         "block" => {
             let reason = take_one(&mut options, "--reason");
@@ -360,6 +382,38 @@ mod tests {
                 reason: String::new()
             }
         );
+    }
+
+    #[test]
+    fn verify_reads_its_timeout() {
+        assert_eq!(
+            parse(&words(&["verify"])).unwrap().action,
+            Action::Verify { timeout: 1200 }
+        );
+        assert_eq!(
+            parse(&words(&["verify", "--timeout", "30"]))
+                .unwrap()
+                .action,
+            Action::Verify { timeout: 30 }
+        );
+        assert_eq!(
+            refused(&["verify", "--timeout", "soon"]),
+            "--timeout needs a whole number, got soon"
+        );
+    }
+
+    #[test]
+    fn done_takes_exactly_one_id() {
+        assert_eq!(refused(&["done"]), "done needs a task id");
+        assert_eq!(refused(&["done", "1", "2"]), "unexpected argument: 2");
+        let parsed = parse(&words(&["done", "2.1", "--json"])).unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::Done {
+                id: "2.1".to_owned()
+            }
+        );
+        assert!(parsed.json);
     }
 
     #[test]

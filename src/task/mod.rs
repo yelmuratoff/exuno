@@ -5,11 +5,14 @@ use std::path::Path;
 
 pub mod bundle;
 pub mod clock;
+pub mod fingerprint;
 pub mod lifecycle;
 pub mod phase;
 pub mod plan;
+pub mod shell;
 pub mod state;
 pub mod transcript;
+pub mod verify;
 
 pub const API_VERSION: &str = "exuno-task/v1";
 

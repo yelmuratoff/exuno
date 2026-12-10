@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
-use crate::task::{self, API_VERSION, Call, Output, lifecycle, transcript};
+use crate::task::{self, API_VERSION, Call, Output, lifecycle, transcript, verify};
 
 use super::put;
 
@@ -153,6 +153,8 @@ fn claims(action: &Action) -> bool {
             | Action::Next
             | Action::Block { .. }
             | Action::Resume
+            | Action::Verify { .. }
+            | Action::Done { .. }
     )
 }
 
@@ -165,6 +167,8 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::ApprovePlan => lifecycle::approve_plan(call),
         Action::ApprovePush => lifecycle::approve_push(call),
         Action::Next => lifecycle::next_task(call),
+        Action::Verify { timeout } => verify::verify(call, timeout),
+        Action::Done { id } => verify::done(call, &id),
         Action::Block { reason } => lifecycle::block(call, &reason),
         Action::Resume => lifecycle::resume(call),
         Action::Abandon { reason } => lifecycle::abandon(call, &reason),

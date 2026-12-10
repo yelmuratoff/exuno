@@ -621,6 +621,47 @@ fn last_journal(dir: &Path) -> Value {
     serde_json::from_str(journal.lines().last().unwrap()).unwrap()
 }
 
+// Verify commands in the shell `verify` uses here: `sh -c` on Unix, `cmd /C` on Windows.
+const PRINT_BOTH: &str = "echo hello && echo oops 1>&2";
+fn count_to_30_then_exit_3() -> &'static str {
+    if cfg!(windows) {
+        "(for /L %i in (1,1,30) do @echo %i) & exit 3"
+    } else {
+        "seq 1 30; exit 3"
+    }
+}
+fn wait_5_seconds() -> &'static str {
+    if cfg!(windows) {
+        "ping -n 6 127.0.0.1 > NUL"
+    } else {
+        "sleep 5"
+    }
+}
+
+/// What sits between `prefix` and `suffix`, when `text` has both.
+fn between<'a>(text: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    text.strip_prefix(prefix)?.strip_suffix(suffix)
+}
+
+fn set_verify(dir: &Path, command: &str) {
+    let mut state = read_json(&dir.join("state.json"));
+    state["verify_command"] = Value::from(command);
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+}
+
+fn verified_bundle(repo: &Project, slug: &str, command: &str) -> PathBuf {
+    let dir = approved_bundle(repo, slug);
+    set_verify(&dir, command);
+    assert!(run(&dir, &["next"]).status.success());
+    dir
+}
+
+fn done_task(dir: &Path, id: &str) {
+    assert_eq!(run(dir, &["verify"]).status.code(), Some(0));
+    let output = run(dir, &["done", id]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 #[test]
 fn approve_plan_records_hash_and_tasks() {
     let repo = temp_repo();
@@ -1024,4 +1065,357 @@ fn a_command_that_ends_a_bundle_claims_no_other_bundle() {
     let other = read_json(&older.join("state.json"));
     assert_eq!(other["phase"], "planning");
     assert!(other["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn reapproval_without_pending_tasks_moves_to_awaiting_push_approval() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "drop-rest");
+    set_verify(&dir, PASS);
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+    fs::write(
+        dir.join("plan.md"),
+        "# plan\n\n### Task 1: First\ndo first\n",
+    )
+    .unwrap();
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+
+    let output = run(&dir, &["approve", "plan"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "awaiting_push_approval (1 tasks)\n");
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "approve-plan");
+    assert_eq!(entry["from"], "awaiting_plan_approval");
+    assert_eq!(entry["to"], "awaiting_push_approval");
+    assert!(run(&dir, &["approve", "push"]).status.success());
+}
+
+#[test]
+fn verify_records_pass_and_log() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vpass", PRINT_BOTH);
+
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let line = stdout(&output);
+    let (seconds, stamp) = between(&line, "verify: exit 0 in ", ".log\n")
+        .and_then(|rest| rest.split_once("s, log verify/"))
+        .unwrap_or_else(|| panic!("{line:?}"));
+    assert!(is_stamp(stamp), "{line:?}");
+    let pieces: Vec<&str> = seconds.split('.').collect();
+    assert!(
+        pieces.len() <= 2 && pieces.iter().all(|piece| digits(piece)),
+        "{line:?}"
+    );
+
+    let record = read_json(&dir.join("state.json"))["last_verify"].clone();
+    assert_eq!(record["command"], PRINT_BOTH);
+    assert_eq!(record["exit_code"], 0);
+    assert!(record["duration_ms"].is_u64());
+    assert!(record["started_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(record["head"].as_str().unwrap().len(), 40);
+    assert_eq!(record["fingerprint"].as_str().unwrap().len(), 40);
+    let log = fs::read_to_string(dir.join(record["log"].as_str().unwrap())).unwrap();
+    assert!(log.contains("hello") && log.contains("oops"), "{log:?}");
+}
+
+#[test]
+fn verify_failure_exits_with_the_code_and_tails_the_log() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vfail", count_to_30_then_exit_3());
+
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(3));
+    let err = stderr(&output);
+    assert!(err.contains("\n30\n") || err.ends_with("30\n"), "{err}");
+    assert!(err.contains("11\n"), "{err}");
+    assert!(!err.contains("\n10\n"), "{err}");
+    assert!(stdout(&output).starts_with("verify: exit 3 in "));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["last_verify"]["exit_code"],
+        3
+    );
+}
+
+#[test]
+fn verify_timeout_records_124() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vtimeout", wait_5_seconds());
+
+    let started = std::time::Instant::now();
+    let output = run(&dir, &["verify", "--timeout", "1"]);
+    assert_eq!(output.status.code(), Some(124), "{}", stderr(&output));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["last_verify"]["exit_code"],
+        124
+    );
+}
+
+// A subshell that ignores TERM: only a signal to the whole process group ends it.
+#[cfg(unix)]
+#[test]
+fn verify_timeout_kills_grandchildren_that_ignore_term() {
+    let repo = temp_repo();
+    let marker = repo.path().join("survivor");
+    let command = format!("(trap '' TERM; sleep 7; touch {}) & wait", marker.display());
+    let dir = verified_bundle(&repo, "vgroup", &command);
+
+    let started = std::time::Instant::now();
+    let output = run(&dir, &["verify", "--timeout", "1"]);
+    assert_eq!(output.status.code(), Some(124), "{}", stderr(&output));
+    assert!(started.elapsed() < Duration::from_secs(7));
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(!marker.exists());
+}
+
+// A second `cmd` under the one `verify` starts: ending only the first process would let it write the marker.
+#[cfg(windows)]
+#[test]
+fn verify_timeout_ends_the_whole_process_tree() {
+    let repo = temp_repo();
+    let marker = repo.path().join("survivor");
+    let command = format!(
+        "cmd /C \"ping -n 4 127.0.0.1 > NUL & echo late> {}\"",
+        marker.display()
+    );
+    let dir = verified_bundle(&repo, "vtree", &command);
+    let output = run(&dir, &["verify", "--timeout", "1"]);
+    assert_eq!(output.status.code(), Some(124), "{}", stderr(&output));
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert!(!marker.exists());
+}
+
+#[test]
+fn verify_outside_executing_exits_3() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "vplanning");
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(3));
+}
+
+#[test]
+fn verify_after_plan_edit_exits_3() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vplanedit", PASS);
+    fs::write(dir.join("plan.md"), format!("{PLAN}\nmore\n")).unwrap();
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(3));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+}
+
+#[test]
+fn verify_runs_a_quoted_command_as_written() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vquote", "echo \"a b\" && exit 0");
+    let output = run(&dir, &["verify"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = read_json(&dir.join("state.json"))["last_verify"]["log"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(log.starts_with("verify/") && !log.contains('\\'), "{log}");
+    assert!(fs::read_to_string(dir.join(&log)).unwrap().contains("a b"));
+}
+
+#[test]
+fn verify_and_done_work_in_a_path_with_a_space() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("with space");
+    fs::create_dir(&root).unwrap();
+    git_in(&root, &["init", "--quiet"]);
+    let output = task()
+        .args(["init", "--slug", "spaced", "--verify", PASS, "--cwd"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let dir = PathBuf::from(stdout(&output).trim());
+    fs::write(dir.join("plan.md"), PLAN).unwrap();
+    for args in [
+        vec!["submit-plan"],
+        vec!["approve", "plan"],
+        vec!["next"],
+        vec!["verify"],
+        vec!["done", "1"],
+    ] {
+        let output = run(&dir, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn verify_refuses_a_timeout_that_is_not_a_positive_number() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "vbad", PASS);
+    for value in ["0", "soon", "-1"] {
+        assert_eq!(
+            run(&dir, &["verify", "--timeout", value]).status.code(),
+            Some(2),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn done_without_verify_exits_5() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dnone", PASS);
+    let output = run(&dir, &["done", "1"]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(stderr(&output).contains("no verify"), "{}", stderr(&output));
+}
+
+#[test]
+fn done_after_failed_verify_exits_5() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dfail", "exit 7");
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(7));
+    let output = run(&dir, &["done", "1"]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(
+        stderr(&output).contains("exit code 7"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn done_after_tree_change_exits_5() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dchange", PASS);
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    fs::write(repo.path().join("late.txt"), "new\n").unwrap();
+    let output = run(&dir, &["done", "1"]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(stderr(&output).contains("changed"), "{}", stderr(&output));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["tasks"][0]["status"],
+        "in_progress"
+    );
+}
+
+#[test]
+fn done_after_tracked_edit_exits_5() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dedit", PASS);
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    fs::write(repo.path().join("README.md"), "edited\n").unwrap();
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(5));
+}
+
+#[test]
+fn done_passes_after_verify_in_a_repo_without_gitignore() {
+    let repo = temp_repo();
+    assert!(!repo.path().join(".gitignore").exists());
+    let dir = verified_bundle(&repo, "dclean", "echo ok");
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    let output = run(&dir, &["done", "1"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["tasks"][0]["status"], "done");
+    assert!(
+        state["tasks"][0]["done_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+    assert!(state["current_task"].is_null());
+    assert_eq!(state["phase"], "executing");
+}
+
+#[test]
+fn done_last_task_moves_to_awaiting_push_approval() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dlast", PASS);
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "2"]).status.code(), Some(0));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+    let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(last["cmd"], "done");
+    assert_eq!(last["task"], "2");
+    assert_eq!(last["to"], "awaiting_push_approval");
+}
+
+#[test]
+fn done_rejects_unknown_and_finished_tasks_with_exit_2() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dusage", PASS);
+    assert_eq!(run(&dir, &["done", "9"]).status.code(), Some(2));
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(2));
+}
+
+#[test]
+fn done_consumes_the_verify_proof() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "dconsume", PASS);
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+    assert!(read_json(&dir.join("state.json"))["last_verify"].is_null());
+    assert!(run(&dir, &["next"]).status.success());
+    let output = run(&dir, &["done", "2"]);
+    assert_eq!(output.status.code(), Some(5));
+    assert!(stderr(&output).contains("no verify"), "{}", stderr(&output));
+}
+
+#[test]
+fn done_outside_executing_exits_3() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "dplanning");
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(3));
+}
+
+#[test]
+fn verify_and_done_work_in_a_repository_without_commits() {
+    let repo = Project::empty();
+    let dir = verified_bundle(&repo, "nohead", PASS);
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(0));
+    let record = read_json(&dir.join("state.json"))["last_verify"].clone();
+    assert_eq!(record["head"], "no-head");
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(0));
+}
+
+#[test]
+fn approve_push_only_from_awaiting_push_approval() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "push", PASS);
+    let output = run(&dir, &["approve", "push"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(stderr(&output).contains("executing"));
+
+    done_task(&dir, "1");
+    assert!(run(&dir, &["next"]).status.success());
+    done_task(&dir, "2");
+    let output = run(&dir, &["approve", "push"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "done");
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "done");
+    let entry = last_journal(&dir);
+    assert_eq!(entry["cmd"], "approve-push");
+    assert_eq!(entry["from"], "awaiting_push_approval");
+    assert_eq!(entry["to"], "done");
+
+    assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
 }
