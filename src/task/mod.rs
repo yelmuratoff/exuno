@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod checkpoint;
 pub mod clock;
 pub mod fingerprint;
+pub mod hook;
 pub mod lifecycle;
 pub mod phase;
 pub mod plan;

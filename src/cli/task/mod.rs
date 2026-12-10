@@ -11,7 +11,7 @@ use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
 use crate::task::{
-    self, API_VERSION, Call, Output, checkpoint, lifecycle, resume, transcript, verify,
+    self, API_VERSION, Call, Output, checkpoint, hook, lifecycle, resume, transcript, verify,
 };
 
 use super::put;
@@ -182,6 +182,20 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Abandon { reason } => lifecycle::abandon(call, &reason),
         Action::ResumeContext => resume::command(call),
         Action::ContextUsage { transcript: file } => transcript::command(&file),
+        Action::HookSessionStart { source } => Ok(hook::session_start(call, source.as_deref())),
+        Action::HookPrePush => Ok(hook::pre_push(call)),
+        Action::HookStop {
+            transcript,
+            session,
+            background_agents,
+        } => Ok(hook::stop(
+            call,
+            &hook::StopRequest {
+                transcript: transcript.as_deref(),
+                session: session.as_deref().filter(|id| !id.is_empty()),
+                background_agents,
+            },
+        )),
     }
 }
 

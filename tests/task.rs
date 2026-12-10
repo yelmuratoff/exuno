@@ -2256,3 +2256,651 @@ fn resume_context_names_next_command_per_phase() {
         "Next: This task bundle is done."
     );
 }
+
+fn hook(repo: &Project, args: &[&str]) -> Output {
+    task()
+        .arg("hook")
+        .args(args)
+        .arg("--cwd")
+        .arg(repo.path())
+        .output()
+        .unwrap()
+}
+
+const THREE: &str = "\
+# demo plan
+
+### Task 1: First
+one
+
+### Task 2: Second
+two
+
+### Task 3: Third
+three
+";
+
+fn three_task_bundle(repo: &Project, slug: &str) -> PathBuf {
+    let dir = bundle(repo, slug);
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    set_verify(&dir, PASS);
+    dir
+}
+
+fn complete(dir: &Path, id: &str) {
+    assert!(run(dir, &["next"]).status.success());
+    done_task(dir, id);
+}
+
+fn transcript_with(dir: &tempfile::TempDir, tokens: u64) -> PathBuf {
+    let path = dir.path().join("t.jsonl");
+    fs::write(&path, claude_line(tokens)).unwrap();
+    path
+}
+
+fn stop(repo: &Project, transcript: &Path) -> Output {
+    hook(
+        repo,
+        &["stop", "--transcript", transcript.to_str().unwrap()],
+    )
+}
+
+#[test]
+fn hook_session_start_compact_prints_resume_context() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "hcompact", PASS);
+    let output = hook(&repo, &["session-start", "--source", "compact"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "If this session was working on the task below, continue it from this state; otherwise ignore this block.\n{}\n",
+            resume_text(&dir).trim_end()
+        )
+    );
+    assert!(stdout(&output).contains("Phase: executing"));
+    assert!(stdout(&output).contains("\nNext: "));
+}
+
+#[test]
+fn hook_session_start_startup_prints_pointer_only() {
+    let repo = temp_repo();
+    let _dir = verified_bundle(&repo, "hstart", PASS);
+    for source in ["startup", "resume", "clear", "fork"] {
+        let output = hook(&repo, &["session-start", "--source", source]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            stdout(&output),
+            "Active task hstart: phase executing, task 1. Run \"exuno task resume-context\" to continue it.\n",
+            "source {source}"
+        );
+    }
+    let other = hook(&repo, &["session-start", "--source", "unknown"]);
+    assert_eq!(other.status.code(), Some(0));
+    assert_eq!(stdout(&other), "");
+}
+
+#[test]
+fn hook_session_start_names_task_none_without_a_current_task() {
+    let repo = temp_repo();
+    let _dir = bundle(&repo, "hnone");
+    let output = hook(&repo, &["session-start", "--source", "startup"]);
+    assert_eq!(
+        stdout(&output),
+        "Active task hnone: phase planning, task none. Run \"exuno task resume-context\" to continue it.\n"
+    );
+}
+
+#[test]
+fn hook_session_start_is_silent_without_a_bundle_or_repository() {
+    let repo = temp_repo();
+    let output = hook(&repo, &["session-start", "--source", "compact"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+
+    let plain = tempfile::tempdir().unwrap();
+    let output = task()
+        .args(["hook", "session-start", "--source", "compact", "--cwd"])
+        .arg(plain.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn hook_pre_push_silent_without_bundle() {
+    let repo = temp_repo();
+    let output = hook(&repo, &["pre-push"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+
+    let _planning = bundle(&repo, "hplanning");
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+
+    let plain = tempfile::tempdir().unwrap();
+    let output = task()
+        .args(["hook", "pre-push", "--cwd"])
+        .arg(plain.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn hook_pre_push_asks_while_executing_or_awaiting_push() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hpush");
+    let output = hook(&repo, &["pre-push"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output),
+        "A task bundle is executing; pushing needs the user's approval.\n"
+    );
+
+    for id in ["1", "2", "3"] {
+        complete(&dir, id);
+    }
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_push_approval"
+    );
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.\n"
+    );
+
+    assert!(run(&dir, &["approve", "push"]).status.success());
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+}
+
+#[test]
+fn hook_stop_nudges_once_per_task() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hstop");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+
+    assert_eq!(stdout(&stop(&repo, &big)), "");
+
+    complete(&dir, "1");
+    let small = scratch.path().join("small.jsonl");
+    fs::write(&small, claude_line(219_999)).unwrap();
+    assert_eq!(stdout(&stop(&repo, &small)), "");
+
+    let output = stop(&repo, &big);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), nudge_text(&dir, 230));
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["nudged_for"], "1");
+    let last = last_journal(&dir);
+    assert_eq!(last["cmd"], "handoff-nudge");
+    assert_eq!(last["task"], "1");
+    assert_eq!(last["from"], "executing");
+    assert_eq!(last["to"], "executing");
+
+    assert_eq!(stdout(&stop(&repo, &big)), "");
+
+    complete(&dir, "2");
+    assert!(stdout(&stop(&repo, &big)).starts_with("Context is at 230k tokens."));
+    assert_eq!(read_json(&dir.join("state.json"))["nudged_for"], "2");
+    assert_eq!(stdout(&stop(&repo, &big)), "");
+}
+
+#[test]
+fn hook_stop_stays_quiet_when_the_handoff_is_fresh() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hfresh");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    complete(&dir, "1");
+
+    fs::write(dir.join("handoff.md"), "# handoff\n").unwrap();
+    assert_eq!(stdout(&stop(&repo, &big)), "");
+    assert!(read_json(&dir.join("state.json"))["nudged_for"].is_null());
+
+    fs::File::options()
+        .write(true)
+        .open(dir.join("handoff.md"))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    assert!(stdout(&stop(&repo, &big)).starts_with("Context is at 230k tokens."));
+}
+
+#[test]
+fn hook_stop_is_silent_without_a_usable_transcript_or_outside_executing() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hquiet");
+    let scratch = tempfile::tempdir().unwrap();
+    complete(&dir, "1");
+
+    let missing = scratch.path().join("absent.jsonl");
+    let output = stop(&repo, &missing);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+
+    let output = hook(&repo, &["stop"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+
+    assert!(
+        run(&dir, &["block", "--reason", "waiting"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        stdout(&stop(&repo, &transcript_with(&scratch, 230_000))),
+        ""
+    );
+}
+
+#[test]
+fn hooks_fail_open_on_corrupt_state() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hcorrupt");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    fs::write(dir.join("state.json"), "{ not json").unwrap();
+
+    for args in [
+        vec!["session-start", "--source", "compact"],
+        vec!["session-start", "--source", "startup"],
+    ] {
+        let output = hook(&repo, &args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+    let output = stop(&repo, &big);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+
+    let output = hook(&repo, &["pre-push"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(
+        text.starts_with("exuno task could not read the task state ("),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("); pushing needs the user's approval.\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn abandoned_bundle_is_ignored_like_a_done_one() {
+    let repo = temp_repo();
+    let dir = approved_bundle(&repo, "ignored");
+    assert!(
+        run(&dir, &["abandon", "--reason", "dropped"])
+            .status
+            .success()
+    );
+
+    let output = task()
+        .args(["status", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "no active bundles\n");
+    let output = task()
+        .args(["next", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
+    for source in ["compact", "startup"] {
+        assert_eq!(
+            stdout(&hook(&repo, &["session-start", "--source", source])),
+            ""
+        );
+    }
+}
+
+fn stop_as(repo: &Project, session: &str, extra: &[&str]) -> Output {
+    let mut args = vec!["stop", "--session", session];
+    args.extend_from_slice(extra);
+    hook(repo, &args)
+}
+
+fn owned_bundle(repo: &Project, slug: &str, session: &str) -> PathBuf {
+    let dir = three_task_bundle(repo, slug);
+    assert!(run_as(&dir, session, &["next"]).status.success());
+    dir
+}
+
+fn complete_as(dir: &Path, session: &str, id: &str) {
+    assert!(run_as(dir, session, &["next"]).status.success());
+    assert_eq!(run_as(dir, session, &["verify"]).status.code(), Some(0));
+    let output = run_as(dir, session, &["done", id]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+fn hold_text(dir: &Path, done: usize, next: &str) -> String {
+    format!(
+        "Task bundle {dir} is still executing ({done} of 3 tasks done), and this session is the one working on it, so the turn continues here. Next: {next}\nIf only the user can unblock the work, run \"exuno task --bundle {dir} block --reason '<what you need>'\" and then ask them. A blocked bundle lets the turn end.\n",
+        dir = common::canonical_engine_path(dir)
+    )
+}
+
+fn nudge_text(dir: &Path, thousands: u64) -> String {
+    format!(
+        "Context is at {thousands}k tokens. Before continuing, update {}/handoff.md with the goal and current state, next steps, what was tried and failed, open questions, and how to verify. Then continue with \"exuno task next\".\n",
+        common::canonical_engine_path(dir)
+    )
+}
+
+#[test]
+fn state_without_session_fields_still_loads() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "legacy-owner");
+    let mut state = read_json(&dir.join("state.json"));
+    state.as_object_mut().unwrap().remove("sessions");
+    state.as_object_mut().unwrap().remove("stop_hold");
+    fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    assert!(run(&dir, &["status"]).status.success());
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+}
+
+#[test]
+fn hook_stop_holds_the_owning_session_while_executing() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "hold", "s-one");
+    let before = read_json(&dir.join("state.json"))["version"]
+        .as_u64()
+        .unwrap();
+
+    let output = stop_as(&repo, "s-one", &[]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        stdout(&output),
+        hold_text(
+            &dir,
+            0,
+            "Continue task 1: implement it, run \"exuno task verify\", then \"exuno task done 1\" and \"exuno task checkpoint\"."
+        )
+    );
+    assert_eq!(stderr(&output), "");
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["version"].as_u64().unwrap(), before + 1);
+    assert_eq!(
+        state["stop_hold"],
+        serde_json::json!({ "at_version": before + 1, "blocks": 1 })
+    );
+    let last = last_journal(&dir);
+    assert_eq!(last["cmd"], "stop-hold");
+    assert_eq!(last["task"], "1");
+    assert_eq!(last["from"], "executing");
+    assert_eq!(last["to"], "executing");
+    assert_eq!(
+        last["detail"],
+        serde_json::json!({ "blocks": 1, "session": "s-one" })
+    );
+
+    let envelope = task()
+        .args(["hook", "stop", "--session", "s-one", "--json", "--cwd"])
+        .arg(repo.path())
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&envelope.stdout).unwrap();
+    assert_eq!(value["type"], "hook");
+    assert!(
+        value["data"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Task bundle ")
+    );
+}
+
+#[test]
+fn hook_stop_releases_outside_executing() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "release", "s-one");
+    let phase = |dir: &Path| read_json(&dir.join("state.json"))["phase"].clone();
+
+    assert!(
+        run_as(&dir, "s-one", &["block", "--reason", "need a key"])
+            .status
+            .success()
+    );
+    assert_eq!(phase(&dir), "blocked");
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+
+    assert!(run_as(&dir, "s-one", &["resume"]).status.success());
+    assert!(stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "));
+
+    fs::write(dir.join("plan.md"), format!("{THREE}\nedited\n")).unwrap();
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+    assert_eq!(phase(&dir), "awaiting_plan_approval");
+
+    assert!(run_as(&dir, "s-one", &["approve", "plan"]).status.success());
+    for id in ["1", "2", "3"] {
+        assert!(stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "));
+        complete_as(&dir, "s-one", id);
+    }
+    assert_eq!(phase(&dir), "awaiting_push_approval");
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+
+    assert!(run_as(&dir, "s-one", &["approve", "push"]).status.success());
+    assert_eq!(phase(&dir), "done");
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+
+    let dropped = owned_bundle(&repo, "dropped", "s-one");
+    assert!(stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "));
+    assert!(
+        run_as(&dropped, "s-one", &["abandon", "--reason", "not needed"])
+            .status
+            .success()
+    );
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+}
+
+#[test]
+fn hook_stop_ignores_other_sessions_and_ownerless_bundles() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "foreign");
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+
+    assert!(run_as(&dir, "s-one", &["verify"]).status.success());
+    let version = read_json(&dir.join("state.json"))["version"].clone();
+    assert_eq!(stdout(&stop_as(&repo, "s-two", &[])), "");
+    assert_eq!(stdout(&stop_as(&repo, "", &[])), "");
+    assert_eq!(stdout(&hook(&repo, &["stop"])), "");
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["version"], version);
+    assert!(state["stop_hold"].is_null());
+}
+
+#[test]
+fn hook_stop_follows_the_bundle_to_the_session_that_took_it_over() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "takeover", "s-one");
+    assert!(run_as(&dir, "s-two", &["next"]).status.success());
+
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+    assert_eq!(
+        stdout(&stop_as(&repo, "s-two", &[])),
+        hold_text(
+            &dir,
+            0,
+            "Continue task 1: implement it, run \"exuno task verify\", then \"exuno task done 1\" and \"exuno task checkpoint\"."
+        )
+    );
+}
+
+#[test]
+fn hook_stop_goes_quiet_after_three_blocks_without_progress() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "stalled", "s-one");
+
+    for blocks in 1..=3 {
+        assert!(
+            stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "),
+            "block {blocks}"
+        );
+        assert_eq!(
+            read_json(&dir.join("state.json"))["stop_hold"]["blocks"],
+            blocks
+        );
+    }
+    let version = read_json(&dir.join("state.json"))["version"].clone();
+    for _ in 0..2 {
+        assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+    }
+    assert_eq!(read_json(&dir.join("state.json"))["version"], version);
+
+    assert_eq!(run_as(&dir, "s-one", &["verify"]).status.code(), Some(0));
+    assert!(stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "));
+    assert_eq!(read_json(&dir.join("state.json"))["stop_hold"]["blocks"], 1);
+}
+
+#[test]
+fn hook_stop_does_not_hold_while_background_agents_run() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "background", "s-one");
+
+    assert_eq!(
+        stdout(&stop_as(&repo, "s-one", &["--background-agents", "1"])),
+        ""
+    );
+    assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
+    assert!(
+        stdout(&stop_as(&repo, "s-one", &["--background-agents", "0"])).starts_with("Task bundle ")
+    );
+}
+
+#[test]
+fn hook_stop_holds_when_the_transcript_cannot_be_read() {
+    let repo = temp_repo();
+    let _dir = owned_bundle(&repo, "no-transcript", "s-one");
+    let scratch = tempfile::tempdir().unwrap();
+    let missing = scratch.path().join("absent.jsonl");
+
+    let output = stop_as(&repo, "s-one", &["--transcript", missing.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).starts_with("Task bundle "));
+    assert!(
+        stderr(&output).starts_with("exuno task hook: "),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn hook_stop_holds_each_session_on_its_own_bundle() {
+    let repo = temp_repo();
+    let first = owned_bundle(&repo, "first", "s-one");
+    let second = owned_bundle(&repo, "second", "s-two");
+
+    let one = stdout(&stop_as(&repo, "s-one", &[]));
+    assert!(
+        one.starts_with(&format!(
+            "Task bundle {} ",
+            common::canonical_engine_path(&first)
+        )),
+        "{one}"
+    );
+    let two = stdout(&stop_as(&repo, "s-two", &[]));
+    assert!(
+        two.starts_with(&format!(
+            "Task bundle {} ",
+            common::canonical_engine_path(&second)
+        )),
+        "{two}"
+    );
+    assert_eq!(stdout(&stop_as(&repo, "s-three", &[])), "");
+}
+
+#[test]
+fn hook_stop_combines_the_handoff_nudge_with_the_hold() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "both", "s-one");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    complete_as(&dir, "s-one", "1");
+    let before = read_json(&dir.join("state.json"))["version"]
+        .as_u64()
+        .unwrap();
+
+    let text = stdout(&stop_as(
+        &repo,
+        "s-one",
+        &["--transcript", big.to_str().unwrap()],
+    ));
+    assert_eq!(
+        text,
+        format!(
+            "{}{}",
+            nudge_text(&dir, 230),
+            hold_text(
+                &dir,
+                1,
+                "Checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+            )
+        )
+    );
+    let state = read_json(&dir.join("state.json"));
+    assert_eq!(state["version"].as_u64().unwrap(), before + 1);
+    assert_eq!(state["nudged_for"], "1");
+    assert_eq!(state["stop_hold"]["blocks"], 1);
+    let last = last_journal(&dir);
+    assert_eq!(last["cmd"], "stop-hold");
+    assert_eq!(
+        last["detail"],
+        serde_json::json!({ "blocks": 1, "session": "s-one", "tokens": 230_000 })
+    );
+}
+
+#[test]
+fn hook_stop_nudge_after_the_cap_keeps_the_hold_quiet() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "capped", "s-one");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    complete_as(&dir, "s-one", "1");
+    for _ in 0..3 {
+        assert!(stdout(&stop_as(&repo, "s-one", &[])).starts_with("Task bundle "));
+    }
+
+    let text = stdout(&stop_as(
+        &repo,
+        "s-one",
+        &["--transcript", big.to_str().unwrap()],
+    ));
+    assert!(text.starts_with("Context is at 230k tokens."), "{text}");
+    assert!(!text.contains("Task bundle "), "{text}");
+    assert_eq!(last_journal(&dir)["cmd"], "handoff-nudge");
+    assert_eq!(read_json(&dir.join("state.json"))["stop_hold"]["blocks"], 3);
+
+    assert_eq!(stdout(&stop_as(&repo, "s-one", &[])), "");
+}
+
+#[test]
+fn hook_stop_nudge_on_an_owned_bundle_skips_another_session() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "nudge-owner", "s-one");
+    let scratch = tempfile::tempdir().unwrap();
+    let big = transcript_with(&scratch, 230_000);
+    complete_as(&dir, "s-one", "1");
+
+    assert_eq!(
+        stdout(&stop_as(
+            &repo,
+            "s-two",
+            &["--transcript", big.to_str().unwrap()]
+        )),
+        ""
+    );
+    assert!(read_json(&dir.join("state.json"))["nudged_for"].is_null());
+
+    let text = stdout(&stop(&repo, &big));
+    assert!(text.starts_with("Context is at 230k tokens."), "{text}");
+    assert!(!text.contains("Task bundle "), "{text}");
+    assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
+}

@@ -1,0 +1,289 @@
+//! What a host hook asks `exuno task`: text for session start, a pre-push
+//! check, and the decision to hold or release a stopping session.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use serde_json::json;
+
+use crate::error::Error;
+use crate::paths::DiskText;
+use crate::task::bundle::{Bundle, repo_root};
+use crate::task::lifecycle::{journal, load_guarded};
+use crate::task::resume::{next_command, resume_context};
+use crate::task::state::{Phase, State, StopHold, Task, TaskStatus};
+use crate::task::{Call, Output, clock, transcript, warn};
+
+const COMPACT_LEAD: &str = "If this session was working on the task below, continue it from this state; otherwise ignore this block.";
+const MAX_STALLED_BLOCKS: u32 = 3;
+
+fn newest_active(call: &mut Call) -> Result<Option<(Bundle, State)>, Error> {
+    let Some(bundle) = Bundle::active(call.cwd, call.warn)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let state = load_guarded(&bundle)?.into_state();
+    Ok(Some((bundle, state)))
+}
+
+fn session_start_text(call: &mut Call, source: &str) -> Result<String, Error> {
+    if !matches!(source, "compact" | "startup" | "resume" | "clear" | "fork") {
+        return Ok(String::new());
+    }
+    let Some((bundle, state)) = newest_active(call)? else {
+        return Ok(String::new());
+    };
+    if source == "compact" {
+        return Ok(format!(
+            "{COMPACT_LEAD}\n{}",
+            resume_context(&state, &bundle)
+        ));
+    }
+    Ok(format!(
+        "Active task {}: phase {}, task {}. Run \"exuno task resume-context\" to continue it.",
+        state.slug,
+        state.phase.as_str(),
+        state.current_task.as_deref().unwrap_or("none")
+    ))
+}
+
+fn pre_push_text(cwd: &Path) -> String {
+    let Ok(root) = repo_root(cwd) else {
+        return String::new();
+    };
+    let entries = match fs::read_dir(root.join(".agent-work")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return String::new(),
+        Err(err) => return unreadable(&err),
+    };
+    let mut executing = false;
+    let mut awaiting = false;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => return unreadable(&err),
+        };
+        let bundle = Bundle::at(entry.path());
+        if !bundle.dir().join("state.json").is_file() {
+            continue;
+        }
+        match bundle.load() {
+            Ok(state) => match state.phase {
+                Phase::Executing => executing = true,
+                Phase::AwaitingPushApproval => awaiting = true,
+                _ => {}
+            },
+            Err(err) => return unreadable(&err),
+        }
+    }
+    if executing {
+        "A task bundle is executing; pushing needs the user's approval.".to_owned()
+    } else if awaiting {
+        "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn unreadable(err: &dyn std::fmt::Display) -> String {
+    format!("exuno task could not read the task state ({err}); pushing needs the user's approval.")
+}
+
+/// What the host says about the session that is stopping.
+pub struct StopRequest<'a> {
+    pub transcript: Option<&'a Path>,
+    pub session: Option<&'a str>,
+    pub background_agents: u32,
+}
+
+struct Nudge {
+    task: String,
+    tokens: u64,
+}
+
+fn stop_bundle(call: &mut Call, session: Option<&str>) -> Result<Option<(Bundle, bool)>, Error> {
+    let active = Bundle::active(call.cwd, call.warn)?;
+    if let Some(session) = session {
+        for bundle in &active {
+            if bundle.load()?.sessions.iter().any(|id| id == session) {
+                return Ok(Some((bundle.clone(), true)));
+            }
+        }
+    }
+    let Some(newest) = active.into_iter().next() else {
+        return Ok(None);
+    };
+    if session.is_some() && !newest.load()?.sessions.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((newest, false)))
+}
+
+fn handoff_nudge(
+    bundle: &Bundle,
+    state: &State,
+    transcript: Option<&Path>,
+    to: &mut dyn Write,
+) -> Option<Nudge> {
+    let usage = match transcript::context_usage(transcript?) {
+        Ok(usage) => usage?,
+        Err(err) => {
+            warn(to, &format!("exuno task hook: {err}"));
+            return None;
+        }
+    };
+    if usage.tokens < state.handoff_threshold_tokens {
+        return None;
+    }
+    let (done_at, task) = state
+        .tasks
+        .iter()
+        .filter_map(|task| {
+            let done_at = clock::parse_rfc3339(task.done_at.as_deref()?)?;
+            Some((done_at, task))
+        })
+        .fold(None, |best: Option<(u64, &Task)>, item| match best {
+            Some(current) if current.0 > item.0 => Some(current),
+            _ => Some(item),
+        })?;
+    if state.nudged_for.as_deref() == Some(task.id.as_str()) {
+        return None;
+    }
+    let handoff = bundle.dir().join("handoff.md");
+    if let Ok(modified) = fs::metadata(&handoff).and_then(|meta| meta.modified()) {
+        let modified = modified
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        if modified >= done_at {
+            return None;
+        }
+    }
+    Some(Nudge {
+        task: task.id.clone(),
+        tokens: usage.tokens,
+    })
+}
+
+fn hold_text(state: &State, bundle: &Bundle) -> String {
+    let dir = bundle.dir().disk_text();
+    let done = state
+        .tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Done)
+        .count();
+    format!(
+        "Task bundle {dir} is still executing ({done} of {} tasks done), and this session is the one working on it, so the turn continues here. Next: {}\nIf only the user can unblock the work, run \"exuno task --bundle {dir} block --reason '<what you need>'\" and then ask them. A blocked bundle lets the turn end.",
+        state.tasks.len(),
+        next_command(state, bundle, &dir)
+    )
+}
+
+fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
+    let Some((bundle, owned)) = stop_bundle(call, request.session)? else {
+        return Ok(String::new());
+    };
+    let state = load_guarded(&bundle)?.into_state();
+    if state.phase != Phase::Executing {
+        return Ok(String::new());
+    }
+    let nudge = handoff_nudge(&bundle, &state, request.transcript, call.warn);
+    let stalled = state
+        .stop_hold
+        .filter(|hold| hold.at_version == state.version)
+        .map_or(0, |hold| hold.blocks);
+    let holds = owned && request.background_agents == 0 && stalled < MAX_STALLED_BLOCKS;
+    if nudge.is_none() && !holds {
+        return Ok(String::new());
+    }
+
+    let blocks = stalled + u32::from(holds);
+    let mut next = state.clone();
+    if let Some(nudge) = &nudge {
+        next.nudged_for = Some(nudge.task.clone());
+    }
+    if blocks > 0 {
+        next.stop_hold = Some(StopHold {
+            at_version: state.version + 1,
+            blocks,
+        });
+    }
+    let entry = match (&nudge, holds) {
+        (Some(nudge), false) => journal(
+            "handoff-nudge",
+            Phase::Executing,
+            Phase::Executing,
+            Some(nudge.task.clone()),
+            json!({ "tokens": nudge.tokens }),
+        ),
+        (nudge, _) => {
+            let mut detail = json!({ "blocks": blocks, "session": request.session });
+            if let Some(nudge) = nudge {
+                detail["tokens"] = json!(nudge.tokens);
+            }
+            journal(
+                "stop-hold",
+                Phase::Executing,
+                Phase::Executing,
+                state.current_task.clone(),
+                detail,
+            )
+        }
+    };
+    bundle.commit(state.version, next, entry)?;
+
+    let mut lines = Vec::new();
+    if let Some(nudge) = &nudge {
+        lines.push(format!(
+            "Context is at {}k tokens. Before continuing, update {}/handoff.md with the goal and current state, next steps, what was tried and failed, open questions, and how to verify. Then continue with \"exuno task next\".",
+            nudge.tokens / 1000,
+            bundle.dir().disk_text()
+        ));
+    }
+    if holds {
+        lines.push(hold_text(&state, &bundle));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn hook_output(text: String) -> Output {
+    Output {
+        kind: "hook",
+        data: json!({ "text": text }),
+        text,
+        code: 0,
+    }
+}
+
+fn fail_open(call: &mut Call, result: Result<String, Error>) -> Output {
+    hook_output(result.unwrap_or_else(|err| {
+        warn(call.warn, &format!("exuno task hook: {err}"));
+        String::new()
+    }))
+}
+
+/// Text for a Claude or Codex `SessionStart` hook; empty unless the newest
+/// active bundle of the repository at `call.cwd` has something to inject.
+pub fn session_start(call: &mut Call, source: Option<&str>) -> Output {
+    let result = match source {
+        Some(source) => session_start_text(call, source),
+        None => Ok(String::new()),
+    };
+    fail_open(call, result)
+}
+
+/// Text for a pre-push hook. Unlike the other hooks it answers when the state
+/// cannot be read: pushing then needs the user's approval.
+pub fn pre_push(call: &mut Call) -> Output {
+    hook_output(pre_push_text(call.cwd))
+}
+
+/// Text for a `Stop` hook; the host blocks the stop when it is not empty. The
+/// session recorded on an executing bundle is sent back to its next step, at
+/// most three times in a row without a state change and never while its
+/// background agents run. The handoff instruction is added when the context is
+/// large, at most once per done task.
+pub fn stop(call: &mut Call, request: &StopRequest) -> Output {
+    let result = stop_text(call, request);
+    fail_open(call, result)
+}

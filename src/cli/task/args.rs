@@ -47,6 +47,15 @@ pub(super) enum Action {
     ContextUsage {
         transcript: PathBuf,
     },
+    HookSessionStart {
+        source: Option<String>,
+    },
+    HookPrePush,
+    HookStop {
+        transcript: Option<PathBuf>,
+        session: Option<String>,
+        background_agents: u32,
+    },
 }
 
 const DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 1200;
@@ -201,6 +210,34 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
             Action::ContextUsage {
                 transcript: PathBuf::from(transcript),
             }
+        }
+        "hook" => {
+            let action = match rest.first().map(String::as_str) {
+                Some("session-start") => Action::HookSessionStart {
+                    source: take_one(&mut options, "--source"),
+                },
+                Some("pre-push") => Action::HookPrePush,
+                Some("stop") => {
+                    let transcript = take_one(&mut options, "--transcript").map(PathBuf::from);
+                    let session = take_one(&mut options, "--session");
+                    let background_agents = take_one(&mut options, "--background-agents");
+                    Action::HookStop {
+                        transcript,
+                        session,
+                        background_agents: match background_agents {
+                            Some(value) => value.parse().map_err(|_| {
+                                usage(format!(
+                                    "--background-agents needs a whole number, got {value}"
+                                ))
+                            })?,
+                            None => 0,
+                        },
+                    }
+                }
+                _ => return Err(usage("hook needs session-start, pre-push or stop")),
+            };
+            reject_leftovers(&format!("hook {}", rest[0]), &options, &rest[1..])?;
+            action
         }
         other => return Err(usage(format!("unknown command: {other}"))),
     };
@@ -412,6 +449,67 @@ mod tests {
         assert_eq!(
             parse(&words(&["approve", "plan"])).unwrap().action,
             Action::ApprovePlan
+        );
+        let hook = "hook needs session-start, pre-push or stop";
+        assert_eq!(refused(&["hook"]), hook);
+        assert_eq!(refused(&["hook", "later"]), hook);
+    }
+
+    #[test]
+    fn hook_stop_reads_its_three_options() {
+        let parsed = parse(&words(&[
+            "hook",
+            "stop",
+            "--session",
+            "s",
+            "--transcript",
+            "t",
+            "--background-agents",
+            "2",
+            "--cwd",
+            "/r",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::HookStop {
+                transcript: Some(PathBuf::from("t")),
+                session: Some("s".to_owned()),
+                background_agents: 2,
+            }
+        );
+        assert_eq!(parsed.cwd, Some(PathBuf::from("/r")));
+        assert_eq!(
+            parse(&words(&["hook", "stop"])).unwrap().action,
+            Action::HookStop {
+                transcript: None,
+                session: None,
+                background_agents: 0,
+            }
+        );
+        assert_eq!(
+            refused(&["hook", "stop", "--background-agents", "many"]),
+            "--background-agents needs a whole number, got many"
+        );
+    }
+
+    #[test]
+    fn hook_session_start_reads_its_source() {
+        assert_eq!(
+            parse(&words(&["hook", "session-start", "--source", "compact"]))
+                .unwrap()
+                .action,
+            Action::HookSessionStart {
+                source: Some("compact".to_owned())
+            }
+        );
+        assert_eq!(
+            parse(&words(&["hook", "pre-push"])).unwrap().action,
+            Action::HookPrePush
+        );
+        assert_eq!(
+            refused(&["hook", "pre-push", "--source", "x"]),
+            "unknown option for hook pre-push: --source"
         );
     }
 

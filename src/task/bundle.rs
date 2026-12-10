@@ -115,8 +115,9 @@ impl Bundle {
     }
 
     /// Every bundle of the repository containing `cwd` whose phase is not terminal,
-    /// newest `.last-active` first. A bundle that cannot be read is skipped with a
-    /// line on `warn`.
+    /// newest `.last-active` first. A bundle whose state is corrupt or has an
+    /// unsupported schema version is skipped with a line on `warn`; any other
+    /// read failure is returned.
     pub fn active(cwd: &Path, warn: &mut dyn Write) -> Result<Vec<Bundle>, Error> {
         let work = repo_root(cwd)?.join(".agent-work");
         let entries = match fs::read_dir(&work) {
