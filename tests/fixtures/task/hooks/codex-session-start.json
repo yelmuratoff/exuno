@@ -1,0 +1,9 @@
+{
+  "session_id": "session-0001",
+  "transcript_path": null,
+  "cwd": "/work/demo",
+  "hook_event_name": "SessionStart",
+  "model": "example-model",
+  "permission_mode": "default",
+  "source": "startup"
+}

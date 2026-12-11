@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::Error;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
+use crate::task::host::{self, Host};
 use crate::task::{
     self, API_VERSION, Call, Output, checkpoint, hook, lifecycle, resume, transcript, verify,
 };
@@ -37,6 +38,7 @@ pub const HELP: Help = Help {
         "task abandon --reason <text>",
         "task resume-context",
         "task context-usage --transcript <file>",
+        "task hook claude|codex",
         "task hook session-start [--source <source>]",
         "task hook pre-push",
         "task hook stop [--transcript <file>] [--session <id>] [--background-agents <n>]",
@@ -44,6 +46,7 @@ pub const HELP: Help = Help {
     description: &[
         "Owns state.json in a .agent-work/<bundle>/ directory and moves the\ntask's phase only through these commands: planning,\nawaiting_plan_approval, executing, awaiting_push_approval, done, with\nblocked and abandoned beside them.",
         "verify runs the bundle's verify command and exits with its status.\ndone needs a passing verify on the unchanged working tree. The hook\ncommands print text for a host hook and exit 0 whatever they find.",
+        "hook claude and hook codex read the host's hook payload on stdin and\nprint that host's response JSON, or nothing. They exit 0 whatever the\npayload holds.",
     ],
     sections: &[
         Section {
@@ -89,10 +92,17 @@ pub const HELP: Help = Help {
     ],
 };
 
+/// The largest payload a host hook reads.
+pub const PAYLOAD_LIMIT: usize = 8 * 1024 * 1024;
+
 /// What `main` supplies from the process.
 pub struct Env<'a> {
     pub cwd: Option<PathBuf>,
     pub var: &'a dyn Fn(&str) -> Option<String>,
+    /// Reads the hook payload from stdin, at most `PAYLOAD_LIMIT + 1` bytes.
+    pub payload: &'a dyn Fn() -> std::io::Result<Vec<u8>>,
+    /// The user's home directory, resolved only when asked.
+    pub home: &'a dyn Fn() -> Option<String>,
 }
 
 pub fn run(
@@ -102,6 +112,9 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<u8, Error> {
+    if let Some(host) = args::host_word(args) {
+        return host_hook(host, &args[2..], env, out, err);
+    }
     let parsed = args::parse(args)?;
     if parsed.action == Action::Help {
         put(out, HELP.render(style).as_bytes())?;
@@ -126,6 +139,43 @@ pub fn run(
     }
     render(&output, parsed.json, out)?;
     Ok(output.code)
+}
+
+fn host_hook(
+    host: Host,
+    rest: &[String],
+    env: &Env,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, Error> {
+    if let Some(word) = rest.first() {
+        task::warn(
+            err,
+            &format!(
+                "exuno task hook: unexpected argument: {}",
+                word.escape_debug()
+            ),
+        );
+        return Ok(0);
+    }
+    let bytes = match (env.payload)() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            task::warn(
+                err,
+                &format!("exuno task hook: the payload could not be read: {error}"),
+            );
+            return Ok(0);
+        }
+    };
+    if bytes.len() > PAYLOAD_LIMIT {
+        task::warn(err, "exuno task hook: the payload is larger than 8 MiB");
+        return Ok(0);
+    }
+    if let Some(response) = host::respond(host, &bytes, env.home, err) {
+        put(out, format!("{response}\n").as_bytes())?;
+    }
+    Ok(0)
 }
 
 const SESSION_VARS: [&str; 3] = [
@@ -216,7 +266,68 @@ fn render(output: &Output, json: bool, out: &mut dyn Write) -> Result<(), Error>
 
 #[cfg(test)]
 mod tests {
-    use super::host_sessions;
+    use super::{Env, PAYLOAD_LIMIT, host_hook, host_sessions};
+    use crate::task::host::Host;
+
+    fn no_var(_: &str) -> Option<String> {
+        None
+    }
+
+    fn no_home() -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn a_host_hook_with_a_stray_argument_reads_nothing_and_exits_0() {
+        let payload = || -> std::io::Result<Vec<u8>> { panic!("the payload was read") };
+        let env = Env {
+            cwd: None,
+            var: &no_var,
+            payload: &payload,
+            home: &no_home,
+        };
+        for word in ["--json", "--cwd", "--help", "extra"] {
+            let mut out: Vec<u8> = Vec::new();
+            let mut err: Vec<u8> = Vec::new();
+            let rest = [word.to_owned(), "more".to_owned()];
+            let status = host_hook(Host::Claude, &rest, &env, &mut out, &mut err).unwrap();
+            assert_eq!(status, 0, "{word}");
+            assert!(out.is_empty(), "{word}");
+            assert_eq!(
+                String::from_utf8(err).unwrap(),
+                format!("exuno task hook: unexpected argument: {word}\n")
+            );
+        }
+    }
+
+    fn let_through(payload: &dyn Fn() -> std::io::Result<Vec<u8>>) -> String {
+        let env = Env {
+            cwd: None,
+            var: &no_var,
+            payload,
+            home: &no_home,
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        let status = host_hook(Host::Codex, &[], &env, &mut out, &mut err).unwrap();
+        assert_eq!(status, 0);
+        assert!(out.is_empty());
+        String::from_utf8(err).unwrap()
+    }
+
+    #[test]
+    fn a_payload_that_cannot_be_read_or_is_too_large_is_let_through() {
+        let broken = || -> std::io::Result<Vec<u8>> { Err(std::io::Error::other("closed")) };
+        let huge = || -> std::io::Result<Vec<u8>> { Ok(vec![b' '; PAYLOAD_LIMIT + 1]) };
+        assert_eq!(
+            let_through(&broken),
+            "exuno task hook: the payload could not be read: closed\n"
+        );
+        assert_eq!(
+            let_through(&huge),
+            "exuno task hook: the payload is larger than 8 MiB\n"
+        );
+    }
 
     #[test]
     fn host_sessions_keeps_the_order_and_drops_empty_and_repeated_ids() {
