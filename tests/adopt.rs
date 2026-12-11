@@ -869,12 +869,19 @@ fn adopt_refuses_files_that_carry_the_task_hooks() {
     project.append(".ai/exuno.yaml", "tasks:\n  enabled: true\n");
     project.exuno().arg("sync").assert().success();
 
-    for (dest, source) in [
+    for (tool, resource, dest, source) in [
         (
+            "claude",
+            "settings",
             ".claude/settings.json",
             ".ai/src/tools/claude/settings.json",
         ),
-        (".codex/hooks.json", ".ai/src/tools/codex/hooks.json"),
+        (
+            "codex",
+            "hooks",
+            ".codex/hooks.json",
+            ".ai/src/tools/codex/hooks.json",
+        ),
     ] {
         project.append(dest, "\n");
         project
@@ -883,9 +890,24 @@ fn adopt_refuses_files_that_carry_the_task_hooks() {
             .assert()
             .failure()
             .stderr(predicate::str::contains(format!(
-                "{dest} also carries the task hooks from tasks.enabled in the project config"
+                "{dest} also carries the task hooks from tasks.enabled in the project config. Run exuno customize {tool} {resource}, then edit the file it creates.\n"
             )));
         assert!(!project.exists(source), "{source}");
+
+        project
+            .exuno()
+            .args(["customize", tool, resource, "--yes"])
+            .assert()
+            .success();
+        assert!(project.exists(source), "{source}");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{dest} also carries the task hooks from tasks.enabled in the project config. Edit {source} instead.\n"
+            )));
     }
 }
 

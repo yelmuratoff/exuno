@@ -275,12 +275,17 @@ impl<'a> Resolver<'a> {
         dest_rel: &str,
         err: &mut dyn Write,
     ) -> Result<String, Error> {
-        let source = self
-            .payload_source(tool, resource, err)?
-            .map(|source| self.strip_root(&source.shown()))
-            .unwrap_or_default();
+        let step = match self.payload_source(tool, resource, err)? {
+            Some(source @ Source::Disk(_)) => {
+                format!("Edit {} instead.", self.strip_root(&source.shown()))
+            }
+            Some(Source::Shipped(_)) | None => format!(
+                "Run exuno customize {} {resource}, then edit the file it creates.",
+                tool.slug
+            ),
+        };
         Ok(format!(
-            "{dest_rel} also carries the task hooks from tasks.enabled in the project config. Edit {source} instead."
+            "{dest_rel} also carries the task hooks from tasks.enabled in the project config. {step}"
         ))
     }
 
