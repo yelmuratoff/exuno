@@ -1,0 +1,2 @@
+{"cmd":"init","detail":{"slug":"demo"},"from":null,"task":null,"to":"planning","ts":"2026-12-01T10:00:00Z"}
+{"cmd":"verify","detail":{"duration_ms":1200,"exit_code":3,"log":"verify/20261201T100600Z.log"},"from":"executing","task":"2","to":"executing","ts":"2026-12-01T10:06:01Z"}

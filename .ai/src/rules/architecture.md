@@ -20,7 +20,7 @@ The sync engine is config-driven: shipped tool behaviour lives in `lib/templates
 
 ```
 src/main.rs                    → process boundary: arguments, exit codes, environment; matches `cli::Command` and wires each command.
-src/cli/<cmd>.rs               → one command each (`init/`, `doctor/`, `memory/`, `refresh/`, `skills/` are directories); `usage.rs` owns help and the unknown-command refusal.
+src/cli/<cmd>.rs               → one command each (`init/`, `doctor/`, `memory/`, `refresh/`, `skills/`, `task/` are directories); `usage.rs` owns help and the unknown-command refusal.
 src/config/                    → what a project and the engine declare:
   yaml_subset.rs / yaml_edit.rs                    supported YAML scalar, nesting, and list shapes; line-preserving edits.
   tool.rs / catalog.rs / payload.rs                layered base/user/profile config, embedded templates, payload resolution.
@@ -46,6 +46,13 @@ src/transaction/               → what makes a mutating run restorable:
   backup.rs / witness.rs / manifest.rs             transactions, post-operation witnesses, ownership, and drift.
   interrupt.rs                                     signal traps a transaction arms.
   lock.rs                                          the project lock, and recovery of a run that died mid-write.
+src/task/                      → the task lifecycle behind `exuno task`; `src/cli/task/` reads its options and renders:
+  mod.rs                                           what a command returns, where it runs, and how it warns.
+  state.rs / phase.rs / plan.rs / clock.rs         `state.json` and its phases, the `Task` headings of `plan.md`, UTC stamps.
+  bundle.rs / lifecycle.rs                         the bundle directory and its locked, versioned commit; the phase commands and the session claim.
+  fingerprint.rs / verify.rs / checkpoint.rs       the working-tree digest, `verify` and `done`, the per-task commit.
+  shell.rs                                         the one platform boundary: the verify shell and the end of its process tree.
+  resume.rs / transcript.rs / hook.rs              the resume context, the context size a transcript last recorded, host hook text and decisions.
 src/output/                    → log.rs / style.rs / prompts.rs / changelog.rs / help.rs: engine log voice, command colours, terminal prompts, changelog rendering, the shared `--help` layout.
 src/paths.rs / text.rs         → containment, drive-aware `/`-separated paths; byte-level line and whitespace handling.
 src/zip.rs                     → ZIP read and deterministic write for `.skill` packages and `.zip` imports.

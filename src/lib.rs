@@ -12,6 +12,7 @@ pub mod output;
 pub mod paths;
 pub mod project;
 pub mod remote;
+pub mod task;
 pub mod text;
 pub mod transaction;
 pub mod zip;

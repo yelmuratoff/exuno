@@ -27,6 +27,7 @@ pub mod simplify;
 pub mod skills;
 mod stale_targets;
 pub mod sync;
+pub mod task;
 pub mod update;
 pub mod upgrade_config;
 pub mod usage;
@@ -171,6 +172,7 @@ pub enum Command {
     List,
     Skills,
     Memory,
+    Task,
     Mcp,
     Check,
     Sync,
@@ -211,6 +213,7 @@ impl Command {
             "list" | "ls" => Self::List,
             "skills" => Self::Skills,
             "memory" => Self::Memory,
+            "task" => Self::Task,
             "mcp" => Self::Mcp,
             "check" => Self::Check,
             "sync" => Self::Sync,
@@ -289,6 +292,11 @@ mod tests {
         let mut found = Vec::new();
         files_below(dir.path(), &mut found);
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn task_is_a_command() {
+        assert_eq!(Command::parse("task"), Some(Command::Task));
     }
 
     #[test]

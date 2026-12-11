@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "version": 9,
+  "id": "0a1b2c3d",
+  "slug": "demo",
+  "phase": "executing",
+  "verify_command": "exit 0",
+  "plan_hash": "e9e290ce88805c5338fc2453b16a016c051eb667",
+  "tasks": [
+    {
+      "id": "1",
+      "title": "First",
+      "status": "done",
+      "done_at": "2026-12-01T10:05:00Z",
+      "commit": "0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "id": "2",
+      "title": "Second",
+      "status": "in_progress",
+      "done_at": null,
+      "commit": null
+    }
+  ],
+  "current_task": "2",
+  "last_verify": {
+    "command": "exit 0",
+    "exit_code": 3,
+    "started_at": "2026-12-01T10:06:00Z",
+    "duration_ms": 1200,
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "fingerprint": "89abcdef0123456789abcdef0123456789abcdef",
+    "log": "verify/20261201T100600Z.log",
+    "failure": null
+  },
+  "handoff_threshold_tokens": 220000,
+  "nudged_for": "1",
+  "blocked_from": null,
+  "sessions": [
+    "s-old"
+  ],
+  "stop_hold": {
+    "at_version": 8,
+    "blocks": 1
+  },
+  "updated_at": "2026-12-01T10:06:01Z"
+}
