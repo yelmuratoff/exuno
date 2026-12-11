@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`exuno task` push check:** `exuno task block` no longer lets a `git push` through. A task blocked while it was executing or waiting for push approval keeps the check until it is resumed and finished, or abandoned. For a task that was waiting for push approval, the hook's message says to run `exuno task resume` before `exuno task approve push`. ([#102](https://github.com/yelmuratoff/exuno/issues/102))
+- **`exuno task` push check after a plan change:** editing `plan.md` after approval moves a task back to `awaiting_plan_approval`, and the push check used to go quiet there while the commits of finished tasks were still unapproved. It now stays on until the changed plan is approved and the task finishes.
+- **`exuno task` push check message:** a task that waits for push approval is named in the message, and the commands it suggests carry `--bundle <path>`, so with several tasks in one repository they act on the task that holds the push back.
+
 ## 0.51.0
 
 ### Added
