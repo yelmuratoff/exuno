@@ -121,8 +121,15 @@ pub struct Adoption {
     pub hidden_keys: Vec<KeyPath>,
     /// Key paths the task hooks of `tasks.enabled` join in this file.
     pub task_keys: Vec<KeyPath>,
+    /// Key paths where the file still holds task hooks an earlier sync joined.
+    pub left_task_keys: Vec<KeyPath>,
     /// What sync appends after the source, left out of the copy back.
     pub generated_tail: Vec<u8>,
+}
+
+enum TaskHooks {
+    Wired(Vec<KeyPath>),
+    Left(Vec<KeyPath>),
 }
 
 /// What `_adopt_resolve_dest` needs besides the destination.
@@ -238,6 +245,7 @@ impl<'a> Resolver<'a> {
             units_from_mcp: false,
             hidden_keys: Vec::new(),
             task_keys: Vec::new(),
+            left_task_keys: Vec::new(),
             generated_tail: Vec::new(),
         }
     }
@@ -257,15 +265,44 @@ impl<'a> Resolver<'a> {
     }
 
     /// The key paths the task hooks join in the file `target` names, when the
-    /// project turns long tasks on and `tool` takes them there.
-    fn task_keys(&self, tool: &Tool, target: Wiring) -> Result<Vec<KeyPath>, Error> {
-        if !self.project.tasks_enabled()? || tasks::wiring(tool) != Ok(Some(target)) {
-            return Ok(Vec::new());
+    /// project turns long tasks on and `tool` takes them there; else the key
+    /// paths where the file at `abs` still holds hooks an earlier sync joined.
+    /// `Err` is the line sync stops with for a wiring value that names no file.
+    fn task_hooks(
+        &self,
+        tool: &Tool,
+        target: Wiring,
+        abs: &str,
+    ) -> Result<Result<TaskHooks, String>, Error> {
+        let on = self.project.tasks_enabled()?;
+        match tasks::wiring(tool) {
+            Err(value) if on => {
+                return Ok(Err(tasks::unknown_wiring(&tool.display_name(), &value)));
+            }
+            Ok(Some(wired)) if on && wired == target => {
+                let keys = match tasks::fragment(tool) {
+                    Some(fragment) => json_keys::leaves(fragment).map_err(Error::Config)?,
+                    None => Vec::new(),
+                };
+                return Ok(Ok(TaskHooks::Wired(keys)));
+            }
+            _ => {}
         }
-        match tasks::fragment(tool) {
-            Some(fragment) => json_keys::leaves(fragment).map_err(Error::Config),
-            None => Ok(Vec::new()),
-        }
+        let Some(fragment) = tasks::fragment(tool) else {
+            return Ok(Ok(TaskHooks::Left(Vec::new())));
+        };
+        let live = std::fs::read(abs).map_err(|e| Error::io(abs, e))?;
+        let source = match payload::effective_source(self.project, tool, target.target())?.0 {
+            Some(source) => source.bytes()?,
+            None => Vec::new(),
+        };
+        let keys = json_keys::left_entries(
+            &String::from_utf8_lossy(&live),
+            &String::from_utf8_lossy(&source),
+            fragment,
+        )
+        .map_err(Error::Config)?;
+        Ok(Ok(TaskHooks::Left(keys)))
     }
 
     fn task_refusal(
@@ -273,8 +310,15 @@ impl<'a> Resolver<'a> {
         tool: &Tool,
         resource: &str,
         dest_rel: &str,
+        found: Result<TaskHooks, String>,
         err: &mut dyn Write,
-    ) -> Result<String, Error> {
+    ) -> Result<Option<String>, Error> {
+        let left = match found {
+            Err(line) => return Ok(Some(line)),
+            Ok(TaskHooks::Wired(keys)) if !keys.is_empty() => false,
+            Ok(TaskHooks::Left(keys)) if !keys.is_empty() => true,
+            Ok(_) => return Ok(None),
+        };
         let step = match self.payload_source(tool, resource, err)? {
             Some(source @ Source::Disk(_)) => {
                 format!("Edit {} instead.", self.strip_root(&source.shown()))
@@ -284,9 +328,15 @@ impl<'a> Resolver<'a> {
                 tool.slug
             ),
         };
-        Ok(format!(
-            "{dest_rel} also carries the task hooks from tasks.enabled in the project config. {step}"
-        ))
+        Ok(Some(if left {
+            format!(
+                "{dest_rel} still carries the task hooks from an earlier sync with tasks.enabled. {step} Then run exuno sync --force to write the file again without them."
+            )
+        } else {
+            format!(
+                "{dest_rel} also carries the task hooks from tasks.enabled in the project config. {step}"
+            )
+        }))
     }
 
     /// `_adopt_try_tool`: `None` when the tool produces no such output.
@@ -315,13 +365,19 @@ impl<'a> Resolver<'a> {
                     && tool.flag("targets.mcp.enabled") != Some(false)
                     && self.payload_source(tool, "mcp", err)?.is_some();
                 let hidden_keys = self.hidden_keys(tool)?;
-                let task_keys = self.task_keys(tool, Wiring::Settings)?;
+                let (task_keys, left_task_keys) =
+                    match self.task_hooks(tool, Wiring::Settings, abs)? {
+                        Err(line) => return Ok(Some(Err(line))),
+                        Ok(TaskHooks::Wired(keys)) => (keys, Vec::new()),
+                        Ok(TaskHooks::Left(keys)) => (Vec::new(), keys),
+                    };
                 let found = self.payload_target(tool, self.adoption(tool, "settings", dest))?;
                 return Ok(Some(found.map(|found| Adoption {
                     keyed: true,
                     units_from_mcp,
                     hidden_keys,
                     task_keys,
+                    left_task_keys,
                     ..found
                 })));
             }
@@ -334,10 +390,9 @@ impl<'a> Resolver<'a> {
                     "{dest_rel} also carries skills.hide from the project config. Edit {settings} instead."
                 ))));
             }
-            if !self.task_keys(tool, Wiring::Settings)?.is_empty() {
-                return Ok(Some(Err(
-                    self.task_refusal(tool, "settings", dest_rel, err)?
-                )));
+            let hooks = self.task_hooks(tool, Wiring::Settings, abs)?;
+            if let Some(reason) = self.task_refusal(tool, "settings", dest_rel, hooks, err)? {
+                return Ok(Some(Err(reason)));
             }
             if tool.value("targets.mcp.format") == "codex_toml"
                 && let Some(mcp) = self.payload_source(tool, "mcp", err)?
@@ -369,8 +424,11 @@ impl<'a> Resolver<'a> {
         }
         for resource in ["mcp", "hooks"] {
             if self.dest_for(tool, resource).as_deref() == Some(abs) {
-                if resource == "hooks" && !self.task_keys(tool, Wiring::Hooks)?.is_empty() {
-                    return Ok(Some(Err(self.task_refusal(tool, "hooks", dest_rel, err)?)));
+                if resource == "hooks" {
+                    let hooks = self.task_hooks(tool, Wiring::Hooks, abs)?;
+                    if let Some(reason) = self.task_refusal(tool, "hooks", dest_rel, hooks, err)? {
+                        return Ok(Some(Err(reason)));
+                    }
                 }
                 let found = self.payload_target(tool, self.adoption(tool, resource, dest))?;
                 let keyed = resource == "mcp" && tool.keyed("mcp", self.paths.root_is_home());
@@ -878,6 +936,12 @@ fn keyed_adoption(
     if let Some(key) = keys.iter().find(|key| found.task_keys.contains(key)) {
         return Ok(Err(format!(
             "{} carries the task hooks from tasks.enabled in the project config; edit the settings source instead",
+            keyed::display(key)
+        )));
+    }
+    if let Some(key) = keys.iter().find(|key| found.left_task_keys.contains(key)) {
+        return Ok(Err(format!(
+            "{} still carries the task hooks from an earlier sync with tasks.enabled; edit the settings source, then run exuno sync",
             keyed::display(key)
         )));
     }

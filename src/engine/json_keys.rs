@@ -112,6 +112,32 @@ pub fn leaves(text: &str) -> Result<Vec<KeyPath>, String> {
     Ok(declared(text)?.into_iter().map(|(path, _)| path).collect())
 }
 
+/// The array leaves of `fragment` under which `live` holds an item of that
+/// array that `source` does not; a `live` that is not JSON holds none.
+pub fn left_entries(live: &str, source: &str, fragment: &str) -> Result<Vec<KeyPath>, String> {
+    let shipped = declared(fragment)?;
+    let Ok(live) = parse(live, LIVE) else {
+        return Ok(Vec::new());
+    };
+    let source = parse(source, SOURCE).unwrap_or_default();
+    let holds = |doc: &Map<String, Value>, path: &[String], item: &Value| {
+        lookup(doc, path)
+            .and_then(Value::as_array)
+            .is_some_and(|held| held.iter().any(|own| canonical(own) == canonical(item)))
+    };
+    Ok(shipped
+        .into_iter()
+        .filter(|(path, value)| {
+            value.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| holds(&live, path, item) && !holds(&source, path, item))
+            })
+        })
+        .map(|(path, _)| path)
+        .collect())
+}
+
 fn join(
     into: &mut Map<String, Value>,
     from: &Map<String, Value>,
@@ -559,5 +585,64 @@ mod tests {
             ]
         );
         assert!(leaves("[]").is_err());
+    }
+
+    const SHIPPED: &str = r#"{"hooks": {"Stop": [{"command": "t"}]}, "permissions": {"ask": ["Bash(t*)", "PowerShell(t*)"]}}"#;
+    const OWN: &str = r#"{"model": "m", "permissions": {"ask": ["Bash(git push *)"]}}"#;
+
+    #[test]
+    fn left_entries_names_every_key_a_joined_live_file_holds() {
+        let live = with_fragment(OWN, SHIPPED).unwrap();
+        assert_eq!(
+            left_entries(&live, OWN, SHIPPED).unwrap(),
+            [key("hooks.Stop"), key("permissions.ask")]
+        );
+        assert_eq!(
+            left_entries(&live, "", SHIPPED).unwrap(),
+            [key("hooks.Stop"), key("permissions.ask")]
+        );
+    }
+
+    #[test]
+    fn left_entries_names_the_one_key_that_still_holds_a_shipped_item() {
+        let live = r#"{"hooks": {"Stop": [{"command": "mine"}]}, "permissions": {"ask": ["Bash(git push *)", "PowerShell(t*)"]}}"#;
+        assert_eq!(
+            left_entries(live, OWN, SHIPPED).unwrap(),
+            [key("permissions.ask")]
+        );
+    }
+
+    #[test]
+    fn left_entries_is_empty_when_the_live_file_holds_no_shipped_item() {
+        assert!(left_entries(OWN, OWN, SHIPPED).unwrap().is_empty());
+        let live = r#"{"hooks": {"Stop": [{"command": "T"}]}, "permissions": {"ask": "Bash(t*)"}}"#;
+        assert!(left_entries(live, OWN, SHIPPED).unwrap().is_empty());
+    }
+
+    #[test]
+    fn left_entries_skips_items_the_source_already_holds() {
+        let source = with_fragment(OWN, SHIPPED).unwrap();
+        let live = source.replace("\"m\"", "\"ui\"");
+        assert!(left_entries(&live, &source, SHIPPED).unwrap().is_empty());
+        let partial = r#"{"permissions": {"ask": ["Bash(t*)", "PowerShell(t*)"]}}"#;
+        assert_eq!(
+            left_entries(&live, partial, SHIPPED).unwrap(),
+            [key("hooks.Stop")]
+        );
+    }
+
+    #[test]
+    fn left_entries_finds_nothing_in_a_live_file_that_is_not_json() {
+        let live = with_fragment(OWN, SHIPPED).unwrap();
+        for broken in [
+            format!("// note\n{live}"),
+            "[1]".to_string(),
+            "{".to_string(),
+        ] {
+            assert!(
+                left_entries(&broken, OWN, SHIPPED).unwrap().is_empty(),
+                "{broken}"
+            );
+        }
     }
 }

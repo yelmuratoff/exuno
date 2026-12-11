@@ -635,9 +635,7 @@ pub(super) fn task_wiring(
         Ok(Some(target)) => target,
         Ok(None) => return Ok(None),
         Err(value) => {
-            s.log.error(&format!(
-                "Unknown targets.tasks.wiring for {display}: {value} (expected settings or hooks)"
-            ));
+            s.log.error(&tasks::unknown_wiring(&display, &value));
             return Err(Stop(1));
         }
     };

@@ -88,7 +88,7 @@ targets:
 
 With the feature on, sync stops with a message that names the tool when `wiring` has another value, when it is set on a tool exuno ships no task hooks for, or when it is `settings` on a tool whose settings file is composed with its MCP servers.
 
-`exuno adopt` refuses `.claude/settings.json` and `.codex/hooks.json` while the feature is on, because copying the live file back would copy the task hooks into your source. Edit the source instead. When you have no source of your own yet, the refusal names the `exuno customize` command that creates one. In a settings file owned by key, adopt copies changed keys back as before and refuses only when the change is under `hooks.PreToolUse`, `hooks.SessionStart`, `hooks.Stop` or `permissions.ask`.
+`exuno adopt` refuses `.claude/settings.json` and `.codex/hooks.json` while the feature is on, because copying the live file back would copy the task hooks into your source. Edit the source instead. When you have no source of your own yet, the refusal names the `exuno customize` command that creates one. In a settings file owned by key, adopt copies changed keys back as before and refuses only when the change is under `hooks.PreToolUse`, `hooks.SessionStart`, `hooks.Stop` or `permissions.ask`. After you turn the feature off, adopt keeps refusing the two files until a sync has taken the hooks out.
 
 ## Every machine needs a current exuno
 

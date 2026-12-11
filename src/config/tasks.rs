@@ -42,6 +42,12 @@ pub fn wiring(tool: &Tool) -> Result<Option<Wiring>, String> {
     }
 }
 
+/// The error line for a `targets.tasks.wiring` value that names no file, as
+/// `wiring` returns it for the tool shown as `display`.
+pub fn unknown_wiring(display: &str, value: &str) -> String {
+    format!("Unknown targets.tasks.wiring for {display}: {value} (expected settings or hooks)")
+}
+
 /// The shipped `lib/templates/tasks/<slug>.json` of `tool`, or of the tool it
 /// is a variant of.
 pub fn fragment(tool: &Tool) -> Option<&'static str> {
