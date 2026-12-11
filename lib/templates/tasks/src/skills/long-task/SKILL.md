@@ -146,6 +146,6 @@ The three hooks come with `tasks.enabled: true` in `exuno.yaml` and an `exuno sy
 
 - Only `exuno task` writes `state.json` and `journal.jsonl`. Read them if you need to. Never edit them.
 - A commit made outside `checkpoint`, by a subagent or by habit, leaves `checkpoint` with nothing to commit: it records the current commit and makes none of its own. If that happened, run `git reset --soft <the commit you noted in step 2>`. The changes come back as uncommitted and `checkpoint` can commit them. If `exuno task done` then reports that proof is missing, run `exuno task verify` again.
-- While a task is executing or waits for push approval, the PreToolUse hook answers a `git push`: Claude Code asks the user, Codex refuses the command. `git -C <repository> push` counts too. Do not try the push again in another form. Finish section 4 instead.
+- While a task is executing or waits for push approval, the PreToolUse hook answers a `git push`: Claude Code asks the user, Codex refuses the command. `git -C <repository> push` counts too, and so does a task blocked in one of those phases: `block` does not approve a push. Do not try the push again in another form. Finish section 4 instead.
 - On Codex the hook also refuses a command that only mentions a push, such as `echo "git push"` or a commit message with those words. Reword the command.
 - When the context is nearly full, the Stop hook asks you to update `handoff.md`. Do it and carry on. It does not end the task.

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`exuno task` push check:** `exuno task block` no longer lets a `git push` through. A task blocked while it was executing or waiting for push approval keeps the check until it is resumed and finished, or abandoned. For a task that was waiting for push approval, the hook's message says to run `exuno task resume` before `exuno task approve push`. ([#102](https://github.com/yelmuratoff/exuno/issues/102))
+
 ## 0.51.0
 
 ### Added

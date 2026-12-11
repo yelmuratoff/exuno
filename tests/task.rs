@@ -2495,6 +2495,70 @@ fn hook_pre_push_asks_while_executing_or_awaiting_push() {
 }
 
 #[test]
+fn hook_pre_push_keeps_asking_while_blocked_from_a_gated_phase() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "hblocked");
+
+    assert!(
+        run(&dir, &["block", "--reason", "question"])
+            .status
+            .success()
+    );
+    assert_eq!(read_json(&dir.join("state.json"))["phase"], "blocked");
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle is blocked while executing; pushing needs the user's approval.\n"
+    );
+    assert!(run(&dir, &["resume"]).status.success());
+
+    for id in ["1", "2", "3"] {
+        complete(&dir, id);
+    }
+    assert!(
+        run(&dir, &["block", "--reason", "question"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume\", then \"exuno task approve push\", and push again.\n"
+    );
+
+    for (host, decision) in [("claude", "ask"), ("codex", "deny")] {
+        let output = host_hook(host, &push_event(host, repo.path(), "git push"));
+        assert_eq!(
+            response(&output)["hookSpecificOutput"]["permissionDecision"],
+            decision,
+            "{host}"
+        );
+    }
+
+    assert!(run(&dir, &["resume"]).status.success());
+    assert!(run(&dir, &["approve", "push"]).status.success());
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+}
+
+#[test]
+fn hook_pre_push_lets_a_push_go_once_a_blocked_bundle_is_abandoned() {
+    let repo = temp_repo();
+    let dir = three_task_bundle(&repo, "habandon");
+    for id in ["1", "2", "3"] {
+        complete(&dir, id);
+    }
+    assert!(
+        run(&dir, &["block", "--reason", "question"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&dir, &["abandon", "--reason", "dropped"])
+            .status
+            .success()
+    );
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+}
+
+#[test]
 fn hook_stop_nudges_once_per_task() {
     let repo = temp_repo();
     let dir = three_task_bundle(&repo, "hstop");

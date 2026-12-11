@@ -57,8 +57,7 @@ fn pre_push_text(cwd: &Path) -> String {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return String::new(),
         Err(err) => return unreadable(&err),
     };
-    let mut executing = false;
-    let mut awaiting = false;
+    let mut gate = None;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -69,20 +68,42 @@ fn pre_push_text(cwd: &Path) -> String {
             continue;
         }
         match bundle.load() {
-            Ok(state) => match state.phase {
-                Phase::Executing => executing = true,
-                Phase::AwaitingPushApproval => awaiting = true,
-                _ => {}
-            },
+            Ok(state) => gate = gate.max(PushGate::of(&state)),
             Err(err) => return unreadable(&err),
         }
     }
-    if executing {
-        "A task bundle is executing; pushing needs the user's approval.".to_owned()
-    } else if awaiting {
-        "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.".to_owned()
-    } else {
-        String::new()
+    gate.map(PushGate::reason).unwrap_or_default()
+}
+
+/// Why a bundle holds back a push, from the least to the most pressing.
+/// A blocked bundle keeps the gate of the phase `resume` returns it to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PushGate {
+    BlockedAwaiting,
+    Awaiting,
+    BlockedExecuting,
+    Executing,
+}
+
+impl PushGate {
+    fn of(state: &State) -> Option<Self> {
+        match (state.phase, state.blocked_from) {
+            (Phase::Executing, _) => Some(Self::Executing),
+            (Phase::AwaitingPushApproval, _) => Some(Self::Awaiting),
+            (Phase::Blocked, Some(Phase::Executing)) => Some(Self::BlockedExecuting),
+            (Phase::Blocked, Some(Phase::AwaitingPushApproval)) => Some(Self::BlockedAwaiting),
+            _ => None,
+        }
+    }
+
+    fn reason(self) -> String {
+        match self {
+            Self::Executing => "A task bundle is executing; pushing needs the user's approval.",
+            Self::BlockedExecuting => "A task bundle is blocked while executing; pushing needs the user's approval.",
+            Self::Awaiting => "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.",
+            Self::BlockedAwaiting => "A task bundle is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume\", then \"exuno task approve push\", and push again.",
+        }
+        .to_owned()
     }
 }
 
