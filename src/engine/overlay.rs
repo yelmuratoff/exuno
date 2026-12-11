@@ -290,6 +290,21 @@ pub fn setup_base_src(
     Ok(Some(dir))
 }
 
+/// The shipped `long-task` skill and command fill the names the project's
+/// sources leave free. Returns the sources a tool that takes the task wiring reads.
+pub fn setup_tasks(s: &mut Session, sources: &Sources) -> Result<Sources, Error> {
+    let shipped = format!("{ENGINE_ROOT}/lib/templates/tasks/src");
+    let own = Sources {
+        skills: sources.skills.clone(),
+        commands: sources.commands.clone(),
+        ..Sources::default()
+    };
+    let dir = build_source_tree(s, "tasks", &own, &shipped, &["skills", "commands"])?;
+    let mut joined = sources.clone();
+    rewrite_sources(&s.ws, &dir, &mut joined);
+    Ok(joined)
+}
+
 /// `profile_setup_overlay`: false when the profile has no `src/` of its own.
 pub fn setup_profile(
     s: &mut Session,
@@ -682,5 +697,78 @@ mod tests {
             ws.read(&format!("{root}/.ai/src/rules/p.md")).unwrap(),
             b"p"
         );
+    }
+
+    #[test]
+    fn the_task_layer_adds_the_skill_and_command_and_yields_to_the_projects_own() {
+        let mut s = test_session();
+        file(&mut s.ws, "/proj/.ai/src/AGENTS.md", "# Agents\n");
+        file(&mut s.ws, "/proj/.ai/src/rules/core.md", "# Core\n");
+        file(&mut s.ws, "/proj/.ai/src/skills/mine/SKILL.md", "mine");
+        file(&mut s.ws, "/proj/.ai/src/commands/review.md", "review");
+        let sources = Sources {
+            agents: ".ai/src/AGENTS.md".into(),
+            rules: ".ai/src/rules".into(),
+            skills: ".ai/src/skills".into(),
+            commands: ".ai/src/commands".into(),
+            subagents: String::new(),
+        };
+        let skills = "/<agentsync-overlay>/tasks/src/skills";
+        let commands = "/<agentsync-overlay>/tasks/src/commands";
+
+        let joined = setup_tasks(&mut s, &sources).unwrap();
+        assert_eq!(
+            joined,
+            Sources {
+                skills: skills.into(),
+                commands: commands.into(),
+                ..sources.clone()
+            }
+        );
+        assert_eq!(
+            s.ws.read(&format!("{skills}/mine/SKILL.md")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(
+            s.ws.read(&format!("{commands}/review.md")).unwrap(),
+            b"review"
+        );
+        assert!(
+            s.ws.read(&format!("{skills}/long-task/SKILL.md"))
+                .unwrap()
+                .starts_with(b"---\nname: long-task\n")
+        );
+        assert!(s.ws.is_file(&format!("{commands}/long-task.md")));
+        assert!(!s.ws.exists("/<agentsync-overlay>/tasks/src/rules"));
+        assert!(!s.ws.exists("/<agentsync-overlay>/tasks/src/AGENTS.md"));
+
+        file(
+            &mut s.ws,
+            "/proj/.ai/src/skills/flow/long-task/SKILL.md",
+            "ours",
+        );
+        file(
+            &mut s.ws,
+            "/proj/.ai/src/commands/long-task.md",
+            "our command",
+        );
+        setup_tasks(&mut s, &sources).unwrap();
+        assert!(!s.ws.exists(&format!("{skills}/long-task")));
+        assert_eq!(
+            s.ws.read(&format!("{skills}/flow/long-task/SKILL.md"))
+                .unwrap(),
+            b"ours"
+        );
+        assert_eq!(
+            s.ws.read(&format!("{commands}/long-task.md")).unwrap(),
+            b"our command"
+        );
+
+        let bare = setup_tasks(&mut s, &Sources::default()).unwrap();
+        assert_eq!(bare.skills, skills);
+        assert_eq!(bare.commands, commands);
+        assert!(bare.agents.is_empty());
+        assert!(s.ws.is_file(&format!("{skills}/long-task/SKILL.md")));
+        assert!(s.ws.is_file(&format!("{commands}/long-task.md")));
     }
 }

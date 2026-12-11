@@ -220,6 +220,7 @@ Turn tools on with `exuno enable <tool>` and see their status with `exuno list`.
 | `dedupe` | Remove source files that duplicate a parent project's |
 | `skills list\|show\|check\|catalog` | Inspect the project's skills or a skill catalog |
 | `memory list\|check\|review\|promote\|adopt` | Read and check the notes coding agents keep for themselves, turn one into a rule, or copy project notes into the committed `.ai/memory/` store |
+| `task <cmd>` | Carry a planned agent task across context resets: a plan you approve, a verify run and a commit per task, and a push you approve |
 | `mcp list\|show\|validate\|render\|use` | Work with a local catalog of MCP servers |
 | `profile add\|list\|remove` | Manage separate config homes, such as work and personal |
 | `generate [context]` (`gen`) | Print a prompt that drafts `.ai/src/` for your stack |
@@ -258,6 +259,7 @@ exuno check                      # in CI: fail when generated files don't match 
 | [Backups and rollback](docs/guide/backups-and-rollback.md) | What gets backed up, how rollback decides it is safe, retention |
 | [Migrating](docs/guide/migrating.md) | Moving existing tool configs in, renaming from AgentSync, upgrading old layouts |
 | [Workspaces and profiles](docs/guide/workspaces-and-profiles.md) | Nested projects that share content, separate work and personal config homes |
+| [Long tasks](docs/guide/tasks.md) | Letting an agent carry a large change across context resets with `exuno task`, and the opt-in that wires it into Claude Code and Codex |
 | [Command reference](docs/guide/commands.md) | Every command and flag |
 | [MCP catalog](docs/mcp-library.md) and [skill cards](docs/skill-cards.md) | The read-only catalogs for MCP servers and external skills |
 

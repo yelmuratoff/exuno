@@ -17,6 +17,7 @@ pub mod skill_cards;
 pub mod skill_metadata;
 pub mod skill_source;
 pub mod snapshot;
+pub mod tasks;
 pub mod template_manifest;
 pub mod tool;
 pub mod version;

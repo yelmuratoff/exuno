@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`exuno task`:** carries a planned agent task across context resets. A bundle under `.agent-work/` holds the plan, the state and a handoff note, and the commands move the task through plan approval, a verify run and a commit per task, and push approval. `exuno task hook claude` and `exuno task hook codex` answer a host's SessionStart, PreToolUse and Stop hooks with no shell script behind them.
+- **`tasks.enabled`:** `tasks.enabled: true` in `exuno.yaml` ships a `long-task` skill and command and the three hooks to Claude Code and Codex, with ask rules for `exuno task approve push` on Claude Code. Off by default, and turning it off removes them on the next sync. See [Long tasks](docs/guide/tasks.md).
+
 ## 0.50.2
 
 ### Fixed

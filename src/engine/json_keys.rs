@@ -94,6 +94,90 @@ pub fn with_values(
     Ok(render(&doc))
 }
 
+/// `source` with every entry of `fragment` joined in: a key the source lacks
+/// arrives whole, two objects join key by key, and an array gains the items
+/// it does not hold yet, after its own. Any other value the source sets stays.
+pub fn with_fragment(source: &str, fragment: &str) -> Result<String, String> {
+    if has_comments(source) {
+        return Err(format!("{SOURCE} has comments, which JSON does not allow"));
+    }
+    let mut doc = parse(source, SOURCE)?;
+    let fragment = parse(fragment, FRAGMENT)?;
+    join(&mut doc, &fragment, &mut Vec::new())?;
+    Ok(render(&doc))
+}
+
+/// The key paths `text` declares, as ownership by key counts them.
+pub fn leaves(text: &str) -> Result<Vec<KeyPath>, String> {
+    Ok(declared(text)?.into_iter().map(|(path, _)| path).collect())
+}
+
+/// The array leaves of `fragment` under which `live` holds an item of that
+/// array that `source` does not; a `live` that is not JSON holds none.
+pub fn left_entries(live: &str, source: &str, fragment: &str) -> Result<Vec<KeyPath>, String> {
+    let shipped = declared(fragment)?;
+    let Ok(live) = parse(live, LIVE) else {
+        return Ok(Vec::new());
+    };
+    let source = parse(source, SOURCE).unwrap_or_default();
+    let holds = |doc: &Map<String, Value>, path: &[String], item: &Value| {
+        lookup(doc, path)
+            .and_then(Value::as_array)
+            .is_some_and(|held| held.iter().any(|own| canonical(own) == canonical(item)))
+    };
+    Ok(shipped
+        .into_iter()
+        .filter(|(path, value)| {
+            value.as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| holds(&live, path, item) && !holds(&source, path, item))
+            })
+        })
+        .map(|(path, _)| path)
+        .collect())
+}
+
+fn join(
+    into: &mut Map<String, Value>,
+    from: &Map<String, Value>,
+    path: &mut KeyPath,
+) -> Result<(), String> {
+    for (key, value) in from {
+        path.push(key.clone());
+        match into.get_mut(key) {
+            None => {
+                into.insert(key.clone(), value.clone());
+            }
+            Some(own) => match (own, value) {
+                (Value::Object(own), Value::Object(value)) => join(own, value, path)?,
+                (Value::Array(own), Value::Array(items)) => {
+                    for item in items {
+                        if !own.iter().any(|held| canonical(held) == canonical(item)) {
+                            own.push(item.clone());
+                        }
+                    }
+                }
+                (_, Value::Object(_)) => {
+                    return Err(format!(
+                        "in {SOURCE}, {} is not a JSON object",
+                        path.join(".")
+                    ));
+                }
+                (_, Value::Array(_)) => {
+                    return Err(format!(
+                        "in {SOURCE}, {} is not a JSON array",
+                        path.join(".")
+                    ));
+                }
+                _ => {}
+            },
+        }
+        path.pop();
+    }
+    Ok(())
+}
+
 /// Every leaf of `desired` is one owned key; an array and each entry of a
 /// server map count as one value.
 fn declared(desired: &str) -> Result<Vec<(KeyPath, Value)>, String> {
@@ -105,6 +189,7 @@ fn declared(desired: &str) -> Result<Vec<(KeyPath, Value)>, String> {
 
 const LIVE: &str = "the live file";
 const SOURCE: &str = "the source";
+const FRAGMENT: &str = "the shipped task hooks";
 
 fn has_comments(text: &str) -> bool {
     text.lines().any(|line| {
@@ -297,6 +382,62 @@ mod tests {
     }
 
     #[test]
+    fn with_fragment_adds_missing_keys_and_appends_to_arrays_once() {
+        let source = r#"{"model": "m", "hooks": {"PreToolUse": [{"matcher": "Edit"}]}, "permissions": {"ask": ["Bash(git push *)"], "deny": ["Read(x)"]}}"#;
+        let fragment = r#"{"hooks": {"PreToolUse": [{"matcher": "Bash"}], "Stop": [{"hooks": []}]}, "permissions": {"ask": ["Bash(exuno task approve push*)"]}}"#;
+        let joined = with_fragment(source, fragment).unwrap();
+        let doc: Value = serde_json::from_str(&joined).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "model": "m",
+                "hooks": {
+                    "PreToolUse": [{"matcher": "Edit"}, {"matcher": "Bash"}],
+                    "Stop": [{"hooks": []}]
+                },
+                "permissions": {
+                    "ask": ["Bash(git push *)", "Bash(exuno task approve push*)"],
+                    "deny": ["Read(x)"]
+                }
+            })
+        );
+        assert_eq!(with_fragment(&joined, fragment).unwrap(), joined);
+    }
+
+    #[test]
+    fn with_fragment_fills_an_empty_source() {
+        let fragment = r#"{"hooks": {"Stop": []}}"#;
+        assert_eq!(
+            with_fragment("", fragment).unwrap(),
+            "{\n  \"hooks\": {\n    \"Stop\": []\n  }\n}\n"
+        );
+        assert_eq!(
+            with_fragment("{}", fragment).unwrap(),
+            with_fragment("", fragment).unwrap()
+        );
+    }
+
+    #[test]
+    fn with_fragment_keeps_a_value_the_source_sets_and_refuses_a_shape_clash() {
+        assert_eq!(
+            with_fragment(r#"{"a": 1}"#, r#"{"a": 2, "b": 3}"#).unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": 3\n}\n"
+        );
+        assert_eq!(
+            with_fragment(r#"{"hooks": []}"#, r#"{"hooks": {"Stop": []}}"#).unwrap_err(),
+            "in the source, hooks is not a JSON object"
+        );
+        assert_eq!(
+            with_fragment(r#"{"hooks": {"Stop": {}}}"#, r#"{"hooks": {"Stop": []}}"#).unwrap_err(),
+            "in the source, hooks.Stop is not a JSON array"
+        );
+        assert_eq!(
+            with_fragment("{\n  // note\n}\n", "{}").unwrap_err(),
+            "the source has comments, which JSON does not allow"
+        );
+    }
+
+    #[test]
     fn keeps_keys_it_does_not_own() {
         let live = "{\n  \"model\": \"old\",\n  \"feedbackSurveyState\": {\"last\": 3}\n}\n";
         let merged = merge(live, r#"{"model": "new"}"#, None).unwrap();
@@ -430,5 +571,78 @@ mod tests {
         let source = r#"{"model": "src", "effortLevel": "high"}"#;
         let adopted = adopt(live, source, &[key("model"), key("effortLevel")]).unwrap();
         assert_eq!(adopted, "{\n  \"model\": \"ui\"\n}\n");
+    }
+
+    #[test]
+    fn leaves_lists_the_key_paths_a_document_declares() {
+        let text = r#"{"hooks": {"Stop": [], "PreToolUse": []}, "permissions": {"ask": []}}"#;
+        assert_eq!(
+            leaves(text).unwrap(),
+            [
+                key("hooks.PreToolUse"),
+                key("hooks.Stop"),
+                key("permissions.ask")
+            ]
+        );
+        assert!(leaves("[]").is_err());
+    }
+
+    const SHIPPED: &str = r#"{"hooks": {"Stop": [{"command": "t"}]}, "permissions": {"ask": ["Bash(t*)", "PowerShell(t*)"]}}"#;
+    const OWN: &str = r#"{"model": "m", "permissions": {"ask": ["Bash(git push *)"]}}"#;
+
+    #[test]
+    fn left_entries_names_every_key_a_joined_live_file_holds() {
+        let live = with_fragment(OWN, SHIPPED).unwrap();
+        assert_eq!(
+            left_entries(&live, OWN, SHIPPED).unwrap(),
+            [key("hooks.Stop"), key("permissions.ask")]
+        );
+        assert_eq!(
+            left_entries(&live, "", SHIPPED).unwrap(),
+            [key("hooks.Stop"), key("permissions.ask")]
+        );
+    }
+
+    #[test]
+    fn left_entries_names_the_one_key_that_still_holds_a_shipped_item() {
+        let live = r#"{"hooks": {"Stop": [{"command": "mine"}]}, "permissions": {"ask": ["Bash(git push *)", "PowerShell(t*)"]}}"#;
+        assert_eq!(
+            left_entries(live, OWN, SHIPPED).unwrap(),
+            [key("permissions.ask")]
+        );
+    }
+
+    #[test]
+    fn left_entries_is_empty_when_the_live_file_holds_no_shipped_item() {
+        assert!(left_entries(OWN, OWN, SHIPPED).unwrap().is_empty());
+        let live = r#"{"hooks": {"Stop": [{"command": "T"}]}, "permissions": {"ask": "Bash(t*)"}}"#;
+        assert!(left_entries(live, OWN, SHIPPED).unwrap().is_empty());
+    }
+
+    #[test]
+    fn left_entries_skips_items_the_source_already_holds() {
+        let source = with_fragment(OWN, SHIPPED).unwrap();
+        let live = source.replace("\"m\"", "\"ui\"");
+        assert!(left_entries(&live, &source, SHIPPED).unwrap().is_empty());
+        let partial = r#"{"permissions": {"ask": ["Bash(t*)", "PowerShell(t*)"]}}"#;
+        assert_eq!(
+            left_entries(&live, partial, SHIPPED).unwrap(),
+            [key("hooks.Stop")]
+        );
+    }
+
+    #[test]
+    fn left_entries_finds_nothing_in_a_live_file_that_is_not_json() {
+        let live = with_fragment(OWN, SHIPPED).unwrap();
+        for broken in [
+            format!("// note\n{live}"),
+            "[1]".to_string(),
+            "{".to_string(),
+        ] {
+            assert!(
+                left_entries(&broken, OWN, SHIPPED).unwrap().is_empty(),
+                "{broken}"
+            );
+        }
     }
 }

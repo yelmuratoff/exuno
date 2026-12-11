@@ -861,3 +861,296 @@ fn adopt_refuses_to_create_a_settings_source_from_owned_keys() {
         .stderr(predicate::str::contains("exuno customize codex settings"));
     assert!(!project.exists(CODEX_SETTINGS));
 }
+
+#[test]
+fn adopt_refuses_files_that_carry_the_task_hooks() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude", "codex"]);
+    project.append(".ai/exuno.yaml", "tasks:\n  enabled: true\n");
+    project.exuno().arg("sync").assert().success();
+
+    for (tool, resource, dest, source) in [
+        (
+            "claude",
+            "settings",
+            ".claude/settings.json",
+            ".ai/src/tools/claude/settings.json",
+        ),
+        (
+            "codex",
+            "hooks",
+            ".codex/hooks.json",
+            ".ai/src/tools/codex/hooks.json",
+        ),
+    ] {
+        project.append(dest, "\n");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{dest} also carries the task hooks from tasks.enabled in the project config. Run exuno customize {tool} {resource}, then edit the file it creates.\n"
+            )));
+        assert!(!project.exists(source), "{source}");
+
+        project
+            .exuno()
+            .args(["customize", tool, resource, "--yes"])
+            .assert()
+            .success();
+        assert!(project.exists(source), "{source}");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{dest} also carries the task hooks from tasks.enabled in the project config. Edit {source} instead.\n"
+            )));
+    }
+}
+
+#[test]
+fn adopt_refuses_a_keyed_settings_key_the_task_hooks_join() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude"]);
+    project.append(".ai/exuno.yaml", "tasks:\n  enabled: true\n");
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  settings:\n    ownership: keys\n",
+    );
+    project
+        .exuno()
+        .args(["customize", "claude", "settings"])
+        .assert()
+        .success();
+    project.exuno().arg("sync").assert().success();
+    let live = project.read(".claude/settings.json").replacen(
+        "exuno task hook claude",
+        "exuno task hook claude --json",
+        1,
+    );
+    project.write(".claude/settings.json", &live);
+
+    project
+        .exuno()
+        .args(["adopt", "--yes", ".claude/settings.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "hooks.PreToolUse carries the task hooks from tasks.enabled in the project config",
+        ));
+}
+
+const TASKS_ON: &str = "tasks:\n  enabled: true\n";
+
+fn turn_tasks_off(project: &Project) {
+    let config = project.read(".ai/exuno.yaml");
+    assert!(config.contains(TASKS_ON));
+    project.write(".ai/exuno.yaml", &config.replace(TASKS_ON, ""));
+}
+
+fn files_holding(dir: &std::path::Path, text: &str, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files_holding(&path, text, found);
+        } else if std::fs::read_to_string(&path).is_ok_and(|body| body.contains(text)) {
+            found.push(path.display().to_string());
+        }
+    }
+}
+
+fn sources_holding_task_text(project: &Project) -> Vec<String> {
+    let mut found = Vec::new();
+    files_holding(&project.join(".ai/src"), "exuno task", &mut found);
+    found
+}
+
+fn still_carries(dest: &str, step: &str) -> String {
+    format!(
+        "{dest} still carries the task hooks from an earlier sync with tasks.enabled. {step} Then run exuno sync --force to write the file again without them.\n"
+    )
+}
+
+#[test]
+fn adopt_refuses_task_hooks_an_earlier_sync_left_behind() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude", "codex"]);
+    project.append(".ai/exuno.yaml", TASKS_ON);
+    project.exuno().arg("sync").assert().success();
+    turn_tasks_off(&project);
+
+    let files = [
+        (
+            "claude",
+            "settings",
+            ".claude/settings.json",
+            ".ai/src/tools/claude/settings.json",
+        ),
+        (
+            "codex",
+            "hooks",
+            ".codex/hooks.json",
+            ".ai/src/tools/codex/hooks.json",
+        ),
+    ];
+    for (tool, resource, dest, source) in files {
+        project.append(dest, "\n");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(still_carries(
+                dest,
+                &format!("Run exuno customize {tool} {resource}, then edit the file it creates."),
+            )));
+        assert!(!project.exists(source), "{source}");
+
+        project
+            .exuno()
+            .args(["customize", tool, resource, "--yes"])
+            .assert()
+            .success();
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(still_carries(
+                dest,
+                &format!("Edit {source} instead."),
+            )));
+    }
+    assert_eq!(sources_holding_task_text(&project), Vec::<String>::new());
+
+    project.exuno().args(["sync", "--force"]).assert().success();
+    for (_, _, dest, source) in files {
+        project.append(dest, "\n");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .success();
+        assert!(project.read(source).ends_with("\n\n"), "{source}");
+    }
+    assert_eq!(sources_holding_task_text(&project), Vec::<String>::new());
+}
+
+#[test]
+fn adopt_stops_on_a_wrong_wiring_value_with_the_line_sync_prints() {
+    for (tool, yaml, dest, source) in [
+        (
+            "Claude Code",
+            ".ai/src/tools/claude.yaml",
+            ".claude/settings.json",
+            ".ai/src/tools/claude/settings.json",
+        ),
+        (
+            "OpenAI Codex",
+            ".ai/src/tools/codex.yaml",
+            ".codex/hooks.json",
+            ".ai/src/tools/codex/hooks.json",
+        ),
+    ] {
+        let project = Project::seeded(&[]);
+        project.enable_tools(&["claude", "codex"]);
+        project.append(".ai/exuno.yaml", TASKS_ON);
+        project.exuno().arg("sync").assert().success();
+        project.write(yaml, "targets:\n  tasks:\n    wiring: plugin\n");
+        let line =
+            format!("Unknown targets.tasks.wiring for {tool}: plugin (expected settings or hooks)");
+
+        project
+            .exuno()
+            .arg("sync")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(line.clone()));
+        project.append(dest, "\n");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(line));
+        assert!(!project.exists(source), "{source}");
+    }
+}
+
+#[test]
+fn adopt_refuses_task_hooks_left_in_a_tool_taken_out_of_tasks() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude", "codex"]);
+    project.append(".ai/exuno.yaml", TASKS_ON);
+    project.exuno().arg("sync").assert().success();
+    project.write(
+        ".ai/src/tools/codex.yaml",
+        "targets:\n  tasks:\n    enabled: false\n",
+    );
+    project.append(".codex/hooks.json", "\n");
+
+    project
+        .exuno()
+        .args(["adopt", "--yes", ".codex/hooks.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(still_carries(
+            ".codex/hooks.json",
+            "Run exuno customize codex hooks, then edit the file it creates.",
+        )));
+    assert!(!project.exists(".ai/src/tools/codex/hooks.json"));
+}
+
+#[test]
+fn adopt_refuses_a_keyed_settings_key_an_earlier_sync_left_task_hooks_in() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude"]);
+    project.append(".ai/exuno.yaml", TASKS_ON);
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  settings:\n    ownership: keys\n",
+    );
+    project
+        .exuno()
+        .args(["customize", "claude", "settings"])
+        .assert()
+        .success();
+    project.exuno().arg("sync").assert().success();
+    turn_tasks_off(&project);
+    let source = project.read(".ai/src/tools/claude/settings.json");
+    let synced = project.read(".claude/settings.json");
+    let live = synced.replacen("\"ask\": [", "\"ask\": [\n      \"Bash(make *)\",", 1);
+    assert_ne!(live, synced);
+    project.write(".claude/settings.json", &live);
+
+    project
+        .exuno()
+        .args(["adopt", "--yes", ".claude/settings.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "permissions.ask still carries the task hooks from an earlier sync with tasks.enabled; edit the settings source, then run exuno sync\n",
+        ));
+    assert_eq!(project.read(".ai/src/tools/claude/settings.json"), source);
+
+    let live = synced.replace(
+        "\"includeCoAuthoredBy\": false",
+        "\"includeCoAuthoredBy\": true",
+    );
+    assert_ne!(live, synced);
+    project.write(".claude/settings.json", &live);
+    project
+        .exuno()
+        .args(["adopt", "--yes", ".claude/settings.json"])
+        .assert()
+        .success();
+    let adopted = project.read(".ai/src/tools/claude/settings.json");
+    assert!(
+        adopted.contains("\"includeCoAuthoredBy\": true"),
+        "{adopted}"
+    );
+    assert!(!adopted.contains("exuno task"), "{adopted}");
+}

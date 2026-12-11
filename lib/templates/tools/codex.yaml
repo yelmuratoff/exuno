@@ -32,6 +32,11 @@ targets:
     dest: ".codex/config.toml"
     format: codex_toml
 
+  # With tasks.enabled in exuno.yaml, the hooks file takes the three
+  # `exuno task hook codex` hooks.
+  tasks:
+    wiring: hooks
+
 # Local memories, read by `exuno memory`: generated state under CODEX_HOME,
 # memories_v2/ on a fresh install and memories/ kept from v1
 # (https://developers.openai.com/codex/memories).

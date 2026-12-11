@@ -178,6 +178,13 @@ impl Project {
         }
     }
 
+    /// Whether the project config turns long tasks on.
+    pub fn tasks_enabled(&self) -> Result<bool, Error> {
+        Ok(self
+            .config_text()?
+            .is_some_and(|text| crate::config::tasks::enabled(&text)))
+    }
+
     /// Union of the configured and legacy enabled sets.
     pub fn enabled_tools(&self) -> Result<BTreeSet<String>, Error> {
         let mut set: BTreeSet<String> = self.configured_enabled_tools()?.into_iter().collect();

@@ -76,6 +76,7 @@ fn load_run_config(s: &mut Session, env: &Env, selection: Selection) -> Result<R
     let mut outputs = "local";
     let mut version_pin = version::Mode::Warn;
     let mut memory = None;
+    let mut tasks = false;
     if let (Some(text), Some(path)) = (&config, &config_path) {
         version_pin = match version::mode(text) {
             Ok(mode) => mode,
@@ -120,6 +121,7 @@ fn load_run_config(s: &mut Session, env: &Env, selection: Selection) -> Result<R
                 return Err(Stop(1));
             }
         };
+        tasks = crate::config::tasks::enabled(text);
     }
 
     Ok(Run {
@@ -131,6 +133,7 @@ fn load_run_config(s: &mut Session, env: &Env, selection: Selection) -> Result<R
         version_pin,
         retention,
         memory,
+        tasks,
         skip_post_sync,
         allow_post_sync,
         sources: Sources::default(),
