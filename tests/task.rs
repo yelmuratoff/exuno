@@ -2487,11 +2487,68 @@ fn hook_pre_push_asks_while_executing_or_awaiting_push() {
     );
     assert_eq!(
         stdout(&hook(&repo, &["pre-push"])),
-        "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.\n"
+        format!("{}\n", awaiting_push_text(&dir))
     );
 
     assert!(run(&dir, &["approve", "push"]).status.success());
     assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+}
+
+fn awaiting_push_text(dir: &Path) -> String {
+    let dir = common::canonical_engine_path(dir);
+    format!(
+        "Task bundle {dir} is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push --bundle {dir}\" and push again."
+    )
+}
+
+fn blocked_push_text(dir: &Path) -> String {
+    let dir = common::canonical_engine_path(dir);
+    format!(
+        "Task bundle {dir} is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume --bundle {dir}\", then \"exuno task approve push --bundle {dir}\", and push again."
+    )
+}
+
+#[test]
+fn hook_pre_push_names_the_bundle_that_waits_for_the_push() {
+    for blocked_first in [true, false] {
+        let repo = temp_repo();
+        let first = three_task_bundle(&repo, "hfirst");
+        let second = three_task_bundle(&repo, "hsecond");
+        let (blocked, waiting) = if blocked_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        names_the_waiting_bundle_first(&repo, &blocked, &waiting);
+    }
+}
+
+fn names_the_waiting_bundle_first(repo: &Project, blocked: &Path, waiting: &Path) {
+    for dir in [blocked, waiting] {
+        for id in ["1", "2", "3"] {
+            complete(dir, id);
+        }
+    }
+    assert!(
+        run(blocked, &["block", "--reason", "question"])
+            .status
+            .success()
+    );
+
+    assert_eq!(
+        stdout(&hook(repo, &["pre-push"])),
+        format!("{}\n", awaiting_push_text(waiting))
+    );
+    let approve = task()
+        .args(["approve", "push", "--bundle"])
+        .arg(waiting)
+        .output()
+        .unwrap();
+    assert!(approve.status.success(), "{}", stderr(&approve));
+    assert_eq!(
+        stdout(&hook(repo, &["pre-push"])),
+        format!("{}\n", blocked_push_text(blocked))
+    );
 }
 
 #[test]
@@ -2521,7 +2578,7 @@ fn hook_pre_push_keeps_asking_while_blocked_from_a_gated_phase() {
     );
     assert_eq!(
         stdout(&hook(&repo, &["pre-push"])),
-        "A task bundle is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume\", then \"exuno task approve push\", and push again.\n"
+        format!("{}\n", blocked_push_text(&dir))
     );
 
     for (host, decision) in [("claude", "ask"), ("codex", "deny")] {
@@ -3509,10 +3566,7 @@ fn host_hook_pre_tool_use_asks_on_claude_and_denies_on_codex() {
             "claude",
             &push_event("claude", repo.path(), "git push")
         )),
-        gate(
-            "ask",
-            "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again."
-        )
+        gate("ask", &awaiting_push_text(&dir))
     );
 
     assert!(run(&dir, &["approve", "push"]).status.success());

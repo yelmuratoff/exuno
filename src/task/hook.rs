@@ -57,7 +57,7 @@ fn pre_push_text(cwd: &Path) -> String {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return String::new(),
         Err(err) => return unreadable(&err),
     };
-    let mut gate = None;
+    let mut gated: Option<(PushGate, Bundle)> = None;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -67,12 +67,19 @@ fn pre_push_text(cwd: &Path) -> String {
         if !bundle.dir().join("state.json").is_file() {
             continue;
         }
-        match bundle.load() {
-            Ok(state) => gate = gate.max(PushGate::of(&state)),
+        let gate = match bundle.load() {
+            Ok(state) => PushGate::of(&state),
             Err(err) => return unreadable(&err),
+        };
+        if let Some(gate) = gate
+            && gated.as_ref().is_none_or(|(held, _)| gate > *held)
+        {
+            gated = Some((gate, bundle));
         }
     }
-    gate.map(PushGate::reason).unwrap_or_default()
+    gated
+        .map(|(gate, bundle)| gate.reason(&bundle.dir().disk_text()))
+        .unwrap_or_default()
 }
 
 /// Why a bundle holds back a push, from the least to the most pressing.
@@ -103,16 +110,15 @@ impl PushGate {
         }
     }
 
-    fn reason(self) -> String {
+    fn reason(self, dir: &str) -> String {
         match self {
-            Self::Executing => "A task bundle is executing; pushing needs the user's approval.",
-            Self::Replanning => "A task bundle waits for its changed plan to be approved; pushing needs the user's approval.",
-            Self::BlockedReplanning => "A task bundle is blocked while its changed plan waits for approval; pushing needs the user's approval.",
-            Self::BlockedExecuting => "A task bundle is blocked while executing; pushing needs the user's approval.",
-            Self::Awaiting => "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.",
-            Self::BlockedAwaiting => "A task bundle is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume\", then \"exuno task approve push\", and push again.",
+            Self::Executing => "A task bundle is executing; pushing needs the user's approval.".to_owned(),
+            Self::Replanning => "A task bundle waits for its changed plan to be approved; pushing needs the user's approval.".to_owned(),
+            Self::BlockedReplanning => "A task bundle is blocked while its changed plan waits for approval; pushing needs the user's approval.".to_owned(),
+            Self::BlockedExecuting => "A task bundle is blocked while executing; pushing needs the user's approval.".to_owned(),
+            Self::Awaiting => format!("Task bundle {dir} is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push --bundle {dir}\" and push again."),
+            Self::BlockedAwaiting => format!("Task bundle {dir} is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume --bundle {dir}\", then \"exuno task approve push --bundle {dir}\", and push again."),
         }
-        .to_owned()
     }
 }
 
