@@ -2539,6 +2539,44 @@ fn hook_pre_push_keeps_asking_while_blocked_from_a_gated_phase() {
 }
 
 #[test]
+fn hook_pre_push_keeps_asking_while_a_changed_plan_waits_for_approval() {
+    let repo = temp_repo();
+    let fresh = bundle(&repo, "hfresh");
+    fs::write(fresh.join("plan.md"), THREE).unwrap();
+    assert!(run(&fresh, &["submit-plan"]).status.success());
+    assert_eq!(
+        read_json(&fresh.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+    assert_eq!(stdout(&hook(&repo, &["pre-push"])), "");
+
+    let dir = three_task_bundle(&repo, "hreplan");
+    complete(&dir, "1");
+    let plan = dir.join("plan.md");
+    let edited = format!("{}\nextra line\n", fs::read_to_string(&plan).unwrap());
+    fs::write(&plan, edited).unwrap();
+    assert!(run(&dir, &["status"]).status.success());
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle waits for its changed plan to be approved; pushing needs the user's approval.\n"
+    );
+
+    assert!(
+        run(&dir, &["block", "--reason", "question"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        stdout(&hook(&repo, &["pre-push"])),
+        "A task bundle is blocked while its changed plan waits for approval; pushing needs the user's approval.\n"
+    );
+}
+
+#[test]
 fn hook_pre_push_lets_a_push_go_once_a_blocked_bundle_is_abandoned() {
     let repo = temp_repo();
     let dir = three_task_bundle(&repo, "habandon");

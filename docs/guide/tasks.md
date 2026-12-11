@@ -59,7 +59,7 @@ All three run one fixed command, `exuno task hook claude` or `exuno task hook co
 | Hook | When it runs | What it does |
 | --- | --- | --- |
 | SessionStart | A session starts, resumes, is cleared, is compacted, or is forked | Hands the agent the state of the active task, or one line that names it |
-| PreToolUse | Before a shell command (`Bash` and `PowerShell` on Claude Code, `Bash` on Codex) | Looks for a `git push`. While a task is executing or waits for push approval, Claude Code asks you and Codex refuses the command. A task blocked in one of those phases keeps the check until it is resumed and finished, or abandoned |
+| PreToolUse | Before a shell command (`Bash` and `PowerShell` on Claude Code, `Bash` on Codex) | Looks for a `git push`. While a task is executing, waits for push approval, or waits for you to approve a changed plan, Claude Code asks you and Codex refuses the command. A task blocked in one of those phases keeps the check until it is resumed and finished, or abandoned |
 | Stop | The agent is about to end its turn | Keeps the session that runs a task going while the task is executing. It lets the turn end at the two approvals and when the task is blocked on you. Near the end of the context it asks the agent to update `handoff.md` first |
 
 With no bundle in the repository, the hooks say nothing and change nothing.
@@ -105,7 +105,7 @@ Update or install `exuno` to fix it. To stop the errors for everyone until then,
 
 - The gates are advice to the agent, not a lock. They act on what the agent runs through the host's shell tool.
 - The push check reads the command line as text. These real pushes get through it: `git --git-dir <dir> push` and `git --work-tree <dir> push`; `git -c user.name="A B" push` (a quote inside a `-c` value); `git $FLAGS push`; a shell alias; a backslash line break between `git` and `push`; a `-C` value with a backslash-escaped space, or partly quoted with a space inside the quotes; a push that runs in another directory through `cd`, `env -C` or a subshell when the session's own repository has no bundle; `git subtree push`; `GIT` or `Git` in another case.
-- On Codex a command that only mentions a push, such as `echo "git push"` or a commit message with those words, is refused while a task is executing or waits for push approval, or is blocked in one of those phases, and has to be reworded. On Claude Code it costs one confirmation.
+- On Codex a command that only mentions a push, such as `echo "git push"` or a commit message with those words, is refused while the push check is on, and has to be reworded. On Claude Code it costs one confirmation.
 - In a `-C` value, a UNC path written with backslashes and a path like `\dir` without a drive are read as relative to the session's directory.
 - Windows: when `verify` times out, `taskkill /T` can leave behind a process that had already lost its parent, or one a batch chain starts during the kill. No warning is printed.
 - Windows: `cmd` cannot start in a UNC working directory and falls back to the Windows directory, so `verify` for a repository on a UNC path does not run in the repository.

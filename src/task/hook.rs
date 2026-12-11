@@ -81,16 +81,23 @@ fn pre_push_text(cwd: &Path) -> String {
 enum PushGate {
     BlockedAwaiting,
     Awaiting,
+    BlockedReplanning,
+    Replanning,
     BlockedExecuting,
     Executing,
 }
 
 impl PushGate {
     fn of(state: &State) -> Option<Self> {
+        let approved_before = state.plan_hash.is_some();
         match (state.phase, state.blocked_from) {
             (Phase::Executing, _) => Some(Self::Executing),
+            (Phase::AwaitingPlanApproval, _) if approved_before => Some(Self::Replanning),
             (Phase::AwaitingPushApproval, _) => Some(Self::Awaiting),
             (Phase::Blocked, Some(Phase::Executing)) => Some(Self::BlockedExecuting),
+            (Phase::Blocked, Some(Phase::AwaitingPlanApproval)) if approved_before => {
+                Some(Self::BlockedReplanning)
+            }
             (Phase::Blocked, Some(Phase::AwaitingPushApproval)) => Some(Self::BlockedAwaiting),
             _ => None,
         }
@@ -99,6 +106,8 @@ impl PushGate {
     fn reason(self) -> String {
         match self {
             Self::Executing => "A task bundle is executing; pushing needs the user's approval.",
+            Self::Replanning => "A task bundle waits for its changed plan to be approved; pushing needs the user's approval.",
+            Self::BlockedReplanning => "A task bundle is blocked while its changed plan waits for approval; pushing needs the user's approval.",
             Self::BlockedExecuting => "A task bundle is blocked while executing; pushing needs the user's approval.",
             Self::Awaiting => "A task bundle is awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task approve push\" and push again.",
             Self::BlockedAwaiting => "A task bundle is blocked while awaiting_push_approval; pushing needs the user's approval. After the user approves, run \"exuno task resume\", then \"exuno task approve push\", and push again.",
@@ -307,4 +316,71 @@ pub fn pre_push(call: &mut Call) -> Output {
 pub fn stop(call: &mut Call, request: &StopRequest) -> Output {
     let result = stop_text(call, request);
     fail_open(call, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PHASES: [Phase; 7] = [
+        Phase::Planning,
+        Phase::AwaitingPlanApproval,
+        Phase::Executing,
+        Phase::AwaitingPushApproval,
+        Phase::Done,
+        Phase::Blocked,
+        Phase::Abandoned,
+    ];
+
+    fn gate(phase: Phase, blocked_from: Option<Phase>, approved: bool) -> Option<PushGate> {
+        let mut state = State::new("id", "slug", "true");
+        state.phase = phase;
+        state.blocked_from = blocked_from;
+        state.plan_hash = approved.then(|| "hash".to_owned());
+        PushGate::of(&state)
+    }
+
+    #[test]
+    fn a_push_is_gated_exactly_where_the_task_has_unapproved_work() {
+        use PushGate::*;
+        for approved in [false, true] {
+            let gated_from = |p: Phase| match p {
+                Phase::Executing => Some(BlockedExecuting),
+                Phase::AwaitingPlanApproval if approved => Some(BlockedReplanning),
+                Phase::AwaitingPushApproval => Some(BlockedAwaiting),
+                _ => None,
+            };
+            for phase in PHASES {
+                for from in std::iter::once(None).chain(PHASES.map(Some)) {
+                    let expected = match phase {
+                        Phase::Executing => Some(Executing),
+                        Phase::AwaitingPlanApproval if approved => Some(Replanning),
+                        Phase::AwaitingPushApproval => Some(Awaiting),
+                        Phase::Blocked => from.and_then(gated_from),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        gate(phase, from, approved),
+                        expected,
+                        "{phase:?} from {from:?}, approved {approved}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unfinished_task_outranks_one_that_only_waits_for_the_push() {
+        use PushGate::*;
+        let order = [
+            BlockedAwaiting,
+            Awaiting,
+            BlockedReplanning,
+            Replanning,
+            BlockedExecuting,
+            Executing,
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(None.max(Some(BlockedAwaiting)), Some(BlockedAwaiting));
+    }
 }
