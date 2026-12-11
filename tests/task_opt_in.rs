@@ -497,3 +497,37 @@ fn skills_hide_and_the_task_hooks_share_the_claude_settings_file() {
     sync(&project);
     assert_eq!(project.read(".claude/settings.json"), hide_only);
 }
+
+#[test]
+fn a_config_home_names_the_task_hooks_in_its_keyed_settings_line() {
+    let project = project(&["claude"]);
+    let home = project.path().to_str().unwrap().to_string();
+    let log = |args: &[&str]| {
+        let output = project
+            .exuno()
+            .env("HOME", &home)
+            .args(args)
+            .assert()
+            .success();
+        String::from_utf8_lossy(&output.get_output().stderr).into_owned()
+    };
+
+    turn_tasks_on(&project);
+    let dry = log(&["sync", "--dry-run"]);
+    assert!(
+        dry.contains("+ tasks → .claude/settings.json (dry-run)"),
+        "{dry}"
+    );
+    let on = log(&["sync"]);
+    assert!(
+        on.contains("+ tasks → .claude/settings.json (owned keys only)"),
+        "{on}"
+    );
+
+    turn_tasks_off(&project);
+    for args in [&["sync", "--dry-run"][..], &["sync"][..]] {
+        let off = log(args);
+        assert!(off.contains("→ .claude/settings.json"), "{args:?}\n{off}");
+        assert!(!off.contains("+ tasks"), "{args:?}\n{off}");
+    }
+}

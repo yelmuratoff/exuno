@@ -889,7 +889,10 @@ fn sync_copied_payloads(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payload
                 desired = wire_tasks(s, &dests.settings, &desired, fragment)?;
             }
             if p.keyed_settings {
-                let what = s.display(settings);
+                let what = match p.tasks {
+                    Some(_) => format!("{} + {}", s.display(settings), p.joined()),
+                    None => s.display(settings),
+                };
                 merge_keyed(s, &dests.settings, &desired, &what)?;
             } else {
                 guard_whole_file(s, tool, "settings", &dests.settings)?;
