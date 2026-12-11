@@ -182,7 +182,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task status` | Prints where the task stands |
 | `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
-| `task next` | Prints the id of the next task |
+| `task next` | Marks the next task in progress and prints its id |
 | `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 1200 seconds |
 | `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |
 | `task checkpoint --task <id> --message <subject> --paths <path>...` | Commits the named paths for a done task. Refuses on `main` and `master` |

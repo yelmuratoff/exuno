@@ -24,7 +24,7 @@ Sync then ships:
 
 No other tool gets any of it. Nothing is copied into `.ai/src/`.
 
-The hooks and the ask rules join what your settings or hooks source already holds: your own hooks and rules stay, in front of the shipped ones. For that the source must be plain JSON. Sync stops and names the file when it has comments.
+The hooks and the ask rules join what your settings or hooks source already holds: your own hooks and rules stay, in front of the shipped ones. For that the source must be plain JSON. When it has comments, sync stops and names the file that source feeds.
 
 Codex needs one more step from you. It loads a project's hooks only in a project you trust, and it skips a hook until you have reviewed and trusted it. After the first sync with the feature on, and after any exuno update that changes a hook entry, open `/hooks` in Codex and trust the three hooks. Until then Codex skips them without an error.
 
@@ -88,7 +88,7 @@ targets:
 
 With the feature on, sync stops with a message that names the tool when `wiring` has another value, when it is set on a tool exuno ships no task hooks for, or when it is `settings` on a tool whose settings file is composed with its MCP servers.
 
-`exuno adopt` refuses `.claude/settings.json` and `.codex/hooks.json` while the feature is on, because copying the live file back would copy the task hooks into your source. Edit the source instead.
+`exuno adopt` refuses `.claude/settings.json` and `.codex/hooks.json` while the feature is on, because copying the live file back would copy the task hooks into your source. Edit the source instead. When you have no source of your own yet, the refusal names the `exuno customize` command that creates one. In a settings file owned by key, adopt copies changed keys back as before and refuses only when the change is under `hooks.PreToolUse`, `hooks.SessionStart`, `hooks.Stop` or `permissions.ask`.
 
 ## Every machine needs a current exuno
 
@@ -114,8 +114,8 @@ Update or install `exuno` to fix it. To stop the errors for everyone until then,
 - An ask rule reads the command as text. The shipped rules match a command that starts with `exuno task` and goes on to `approve push`, which is how the skill tells the agent to write it. Claude Code does not ask when the same command is written another way, such as with a full path to the binary.
 - On Codex no prompt from the host stands behind the push approval. The agent asks in the conversation, and nothing checks that it did.
 - Codex skips the three hooks until you have trusted them with `/hooks`. A hook entry that changes in an exuno update needs your trust again.
-- A tool that shares a skills folder with Codex sees the skill there. Antigravity uses `.agents/skills` too.
+- A tool that shares a skills folder with Codex sees the skill and the command there. Antigravity uses `.agents/skills` too.
 - `exuno skills list` shows your project's own skills and does not list `long-task`.
-- The hooks and ask rules are joined by whole entry. If your source holds a shipped hook group in a changed form, with another `timeout` or with a hook of your own inside it, the shipped group is added again and `exuno task hook` runs twice for that event. Keep your own hooks in groups of their own.
-- With the feature on, sync writes the settings or hooks file with sorted keys and two-space indent, so the first sync after you turn it on can show a large diff in that file. Turning it off brings back the copy of your source.
+- The hooks and ask rules are joined by whole entry. If your source holds a shipped hook group in a changed form, with another `timeout` or with a hook of your own inside it, the shipped group is added again and the host can run `exuno task hook` twice for that event. Keep your own hooks in groups of their own.
+- With the feature on, sync writes the settings or hooks file with sorted keys and two-space indent, so the first sync after you turn it on can show a large diff in that file. Turning it off brings back the copy of your source, unless `skills.hide` also writes to that file or the file is owned by key.
 - A tool whose YAML sets `targets.skills.source` reads its skills from that folder only and does not get the built-in `long-task` skill.
