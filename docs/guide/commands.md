@@ -31,6 +31,7 @@ Every command prints its own options and examples with `exuno <command> --help`.
 | `doctor` | | Check the setup; report drift, config warnings, cross-project notes, and how many `memory check` findings this project's agent memory holds |
 | `skills list\|show\|check\|catalog` | | Inspect the project's skills and their `SKILL.md` metadata, or a skill catalog (`--profile <name>`, `--include`, `--exclude`) |
 | `memory list\|check\|review\|promote\|adopt` | | Read and check the notes coding agents keep for themselves across tools and config homes, print a review brief for an agent, turn a note into a rule, or copy project notes into the [project store](configuration.md#project-memory) (`--all`, `--stale-days <n>`, `--json`, `--rule <name>`, `--dry-run`) |
+| `task <cmd>` | | Carry a planned agent task across context resets: `init`, `status`, `submit-plan`, `approve plan\|push`, `next`, `verify`, `done`, `checkpoint`, `block`, `resume`, `abandon`, `resume-context`, `hook claude\|codex` (`--bundle`, `--cwd`, `--json`) |
 | `mcp list\|show\|validate\|render\|use` | | Read a local MCP catalog and prepare a per-tool source, without running any server |
 | `generate [context]` | `gen` | Print a prompt that drafts `.ai/src/` for your project |
 | `setup-hooks` | | Install the git hooks the project's `outputs:` mode needs (`--pre-commit` in `local` mode) |
@@ -170,3 +171,24 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 `exuno memory promote <note> --rule <name>` writes `.ai/src/rules/<name>.md` from the note's body, for a lesson every project should follow. It refuses a name `exuno add` would refuse, an existing rule, a file that isn't a note in a store it reads, and a folder that isn't an exuno project. It never edits the note, because Exuno writes only inside the project: replace the note with a pointer to the rule yourself, then run `exuno sync`. `--dry-run` prints the rule instead of writing it.
 
 `exuno memory adopt` copies this project's notes from each tool's store into the [project store](configuration.md#project-memory), `.ai/memory/` by default, when `memory.types` accepts their type, and adds their index lines. A note the store already holds gets only its missing index line; one whose name the store holds with other text stays out, for you to merge. Notes of other types stay with the tool. Like `promote`, it never edits a tool's store: once `.ai/memory/` is committed, delete the copies it lists so the agent does not load each note twice. `--dry-run` prints the plan. `doctor` says when there is something to adopt.
+
+## `task`
+
+`exuno task` carries a planned change across context resets. It keeps the state in a bundle, `.agent-work/<bundle>/` in the repository, and moves the task through its phases only by these commands: `planning`, `awaiting_plan_approval`, `executing`, `awaiting_push_approval` and `done`, with `blocked` and `abandoned` beside them. An agent runs the commands; you approve the plan and the push. [Long tasks](tasks.md) describes the workflow and the opt-in that ships the skill, the command and the hooks.
+
+| Command | What it does |
+| --- | --- |
+| `task init --slug <slug> --verify <command>` | Creates a bundle with a starter `spec.md` and `plan.md`, and prints its path. The slug is lowercase letters, digits and single hyphens |
+| `task status` | Prints where the task stands |
+| `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
+| `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
+| `task next` | Prints the id of the next task |
+| `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 1200 seconds |
+| `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |
+| `task checkpoint --task <id> --message <subject> --paths <path>...` | Commits the named paths for a done task. Refuses on `main` and `master` |
+| `task block --reason <text>` / `task resume` | Parks a task that waits for you, and takes it up again |
+| `task abandon --reason <text>` | Ends a task without a push |
+| `task resume-context` | Prints what a new session needs: the bundle, the goal, the phase, the last verify run, the head of `handoff.md`, and the next step |
+| `task hook claude` / `task hook codex` | Reads a host's hook input on stdin and prints that host's answer. Always exits 0 |
+
+`--bundle <dir>` picks the bundle (default: the newest active one), `--cwd <dir>` says where to look for the repository, and `--json` prints one JSON value on stdout. Exit codes: 0 success, 1 internal error or unreadable `state.json`, 2 usage error, 3 the command does not fit the phase, 4 lock busy or stale state, 5 proof missing, 6 no bundle found, 124 `verify` timed out. `exuno task --help` lists the rest.

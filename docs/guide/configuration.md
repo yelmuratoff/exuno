@@ -30,6 +30,7 @@ tools:
 | `skills.hide` | Personal skills this project replaces | [Skills](skills.md#hiding-a-personal-skill) |
 | `base_skills` | `false` drops the built-in `exuno` and `memory-review` skills | [Skills](skills.md#the-built-in-exuno-skill) |
 | `memory` | A committed store for the notes agents keep between sessions | [Project memory](#project-memory) below |
+| `tasks` | `enabled: true` ships the long-task skill, command and hooks to Claude Code and Codex | [Long tasks](tasks.md) |
 | `backup.retention` | `bounded` (default) or `preserve` | [Backups](backups-and-rollback.md#how-long-backups-are-kept) |
 | `post_sync.skip` | Turn off a tool's `post_sync` command | [`post_sync`](#post_sync) below |
 | `gitignore.update` | `false` stops Exuno from editing `.gitignore` and `.gitattributes` | [Team setup](team-and-automation.md#committed-or-local-outputs) |
@@ -208,6 +209,7 @@ targets:
 | `profile_supported: false` | Refuses config-home profiles for a tool that reads only project files |
 | `adoptable: false` (agents) | Refuses `adopt` when the agents file can't be copied back into its source safely |
 | `memory` | Where the tool keeps its own notes, for [`exuno memory`](commands.md#memory): `home` (a leading `~` is your home; any other value is relative to the project root), `home_env` (a variable that overrides it unless it points at a profile variant's home), `dirs` relative to the home, without spaces, with `{project}` as one path segment for this project's key, `project_key`, `index`, `index_max_lines`, `index_max_bytes`, and `types`. Sync never writes there (Claude, Codex) |
+| `tasks` | `wiring` names the file that takes the [long task](tasks.md) hooks, `settings` or `hooks` (Claude Code, Codex); `enabled: false` leaves the tool out while `tasks.enabled` is on |
 | `base` | Makes this tool a variant of another one that inherits everything else (used by profiles): your `.ai/src/tools/<base>.yaml` first, then the shipped base. A variant never inherits `name`, `base`, `profile_home`, `enabled`, `post_sync`, or a target's `dest`, `legacy_dest`, `source`, `user_dirs`, and `ownership` from your override |
 
 [`lib/templates/tools/_TEMPLATE.yaml`](../../lib/templates/tools/_TEMPLATE.yaml) documents every option, including ones this table leaves out.

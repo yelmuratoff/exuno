@@ -1,0 +1,121 @@
+# Long tasks
+
+A long task is a planned change that takes an agent more than one context window: many steps, tests after each one, a commit per step, and a push at the end. `exuno task` keeps the state of such a task in a bundle, a folder under `.agent-work/` in your repository, so a new session picks the work up where the last one stopped. You approve two things, the plan and the push. The agent does the rest without asking.
+
+The feature is off by default. Turned on, `exuno sync` gives Claude Code and Codex a skill, a command and three hooks that make the agent follow the workflow. The `exuno task` command itself works without them; see the [command reference](commands.md#task).
+
+## Turning it on
+
+Add this to `.ai/exuno.yaml` and run `exuno sync`:
+
+```yaml
+tasks:
+  enabled: true
+```
+
+Sync then ships:
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| The `long-task` skill | `.claude/skills/long-task/` | `.agents/skills/long-task/` |
+| The `long-task` command | `.claude/commands/long-task.md` | `.agents/skills/command-long-task/` |
+| Three hooks | in `.claude/settings.json` | in `.codex/hooks.json` |
+| Ask rules for `exuno task approve push` | in `.claude/settings.json` | none |
+
+No other tool gets any of it. Nothing is copied into `.ai/src/`.
+
+The hooks and the ask rules join what your settings or hooks source already holds: your own hooks and rules stay, in front of the shipped ones. For that the source must be plain JSON. Sync stops and names the file when it has comments.
+
+Codex needs one more step from you. It loads a project's hooks only in a project you trust, and it skips a hook until you have reviewed and trusted it. After the first sync with the feature on, and after any exuno update that changes a hook entry, open `/hooks` in Codex and trust the three hooks. Until then Codex skips them without an error.
+
+The ask rules are for Claude Code only, for its `Bash` and its `PowerShell` tool. Codex has an experimental rule file of its own, `.codex/rules/*.rules`, that can prompt before a command. Exuno does not write it.
+
+If you run exuno in your home folder to manage your personal config, the same key puts the hooks and the ask rules into the `.claude/settings.json` and `.codex/hooks.json` of your home folder, so they run in every repository you open. They say nothing and change nothing in a repository without a task. The skill and the command become personal ones.
+
+To turn the feature off, set `enabled: false` or delete the block, and run `exuno sync`. The skill, the command, the hooks and the ask rules are removed, and the two files are back to what a project without the key gets. Bundles under `.agent-work/` are yours and stay. One exception: in a settings file owned by key, which is what a personal config has, sync owns `hooks.PreToolUse`, `hooks.SessionStart`, `hooks.Stop` and `permissions.ask` while the feature is on, and values the app wrote under those four keys while the feature was on are not restored. Keep your own hooks and ask rules in the settings source.
+
+## Running a task
+
+In Claude Code type `/long-task` and say what you want done. In Codex, ask the agent to use the `long-task` skill. The agent then:
+
+1. Agrees the goal with you, creates a bundle with `exuno task init`, and writes `spec.md` and `plan.md` in it, one `### Task <number>: <title>` heading per step.
+2. Shows you the plan and waits. This is the first approval.
+3. Works through the tasks on a branch other than `main` or `master`. For each one it builds the change, runs the verify command you agreed on, reviews the diff, and commits it with `exuno task checkpoint`. Where the host has subagents, one subagent builds each task and another reviews it. The agent keeps `handoff.md` in the bundle up to date for the next session.
+4. Reviews the whole branch, runs the verify command once more, and tells you the branch and the commits. Then it needs the second approval, for the push.
+
+How you give the second approval depends on the host:
+
+- **Claude Code.** The agent does not ask in the conversation. It runs `exuno task approve push`, and Claude Code asks you to allow that command. Allow it to let the push go. Deny it and the branch stays local. Claude Code asks about a command that matches an ask rule in every permission mode, `bypassPermissions` and `auto` included, and before any allow rule. In `dontAsk` mode it denies the command instead. When the command is refused, the agent stops and tells you to run `exuno task approve push` yourself.
+- **Codex.** The agent asks you in the conversation and runs the command only after a yes.
+
+After a new session, a resume or a compaction, the agent is given the state of the task and carries on. `exuno task status` shows where a task stands at any time. To pick a task up yourself in a fresh session, say "continue the task" or run `/long-task` again.
+
+The agent may also start a long task on its own, when it judges a plan too large to finish in one session. It tells you so in one line, and the plan still waits for your approval.
+
+## What the hooks do
+
+All three run one fixed command, `exuno task hook claude` or `exuno task hook codex`. It reads the hook's input, answers for that host, and exits 0 whatever it finds.
+
+| Hook | When it runs | What it does |
+| --- | --- | --- |
+| SessionStart | A session starts, resumes, is cleared, is compacted, or is forked | Hands the agent the state of the active task, or one line that names it |
+| PreToolUse | Before a shell command (`Bash` and `PowerShell` on Claude Code, `Bash` on Codex) | Looks for a `git push`. While a task is executing or waits for push approval, Claude Code asks you and Codex refuses the command |
+| Stop | The agent is about to end its turn | Keeps the session that runs a task going while the task is executing. It lets the turn end at the two approvals and when the task is blocked on you. Near the end of the context it asks the agent to update `handoff.md` first |
+
+With no bundle in the repository, the hooks say nothing and change nothing.
+
+## Your own skill or command
+
+A skill or a command named `long-task` in your own source (`.ai/src/skills/`, `.ai/src/commands/`) ships instead of the built-in one, to every tool as your other skills and commands do. The hooks stay the same. `exuno task resume-context` sends the agent to "section 4, step 1" of the skill for the final review, so keep that step where it is if you write your own.
+
+## Per tool
+
+Which file takes the hooks is set in the tool's YAML:
+
+```yaml
+targets:
+  tasks:
+    wiring: settings   # or: hooks
+```
+
+Claude Code ships with `settings`, Codex with `hooks`. A tool without the key gets nothing. To leave one tool out while the feature is on, put this in `.ai/src/tools/<tool>.yaml`:
+
+```yaml
+targets:
+  tasks:
+    enabled: false
+```
+
+With the feature on, sync stops with a message that names the tool when `wiring` has another value, when it is set on a tool exuno ships no task hooks for, or when it is `settings` on a tool whose settings file is composed with its MCP servers.
+
+`exuno adopt` refuses `.claude/settings.json` and `.codex/hooks.json` while the feature is on, because copying the live file back would copy the task hooks into your source. Edit the source instead.
+
+## Every machine needs a current exuno
+
+The hooks call `exuno` by name, so every machine that opens the project in Claude Code or Codex needs an `exuno` with the `task` command on `PATH`. `exuno task --help` shows whether yours has it.
+
+- With an older `exuno`, each hook fails with `Unknown command: task`.
+- With no `exuno` on `PATH`, the shell reports that the command was not found.
+
+Claude Code shows a "hook failed" notice with the hook's error and lets the call go on. So nothing is blocked there, and nothing works either: no state after a reset, no push check, no hold at the end of a turn. Codex's documentation does not say what Codex does with a hook that fails this way.
+
+Update or install `exuno` to fix it. To stop the errors for everyone until then, set `tasks.enabled: false` and sync. If your project commits its outputs, this is a new requirement for teammates who never ran `exuno` themselves.
+
+## Known limits
+
+- The gates are advice to the agent, not a lock. They act on what the agent runs through the host's shell tool.
+- The push check reads the command line as text. These real pushes get through it: `git --git-dir <dir> push` and `git --work-tree <dir> push`; `git -c user.name="A B" push` (a quote inside a `-c` value); `git $FLAGS push`; a shell alias; a backslash line break between `git` and `push`; a `-C` value with a backslash-escaped space, or partly quoted with a space inside the quotes; a push that runs in another directory through `cd`, `env -C` or a subshell when the session's own repository has no bundle; `git subtree push`; `GIT` or `Git` in another case.
+- On Codex a command that only mentions a push, such as `echo "git push"` or a commit message with those words, is refused while a task is executing or waits for push approval, and has to be reworded. On Claude Code it costs one confirmation.
+- In a `-C` value, a UNC path written with backslashes and a path like `\dir` without a drive are read as relative to the session's directory.
+- Windows: when `verify` times out, `taskkill /T` can leave behind a process that had already lost its parent, or one a batch chain starts during the kill. No warning is printed.
+- Windows: `cmd` cannot start in a UNC working directory and falls back to the Windows directory, so `verify` for a repository on a UNC path does not run in the repository.
+- Windows: a verify command of more than one line is refused.
+- A commit that succeeds just before a failed write of `state.json` is recorded on the task only when the command is run again.
+- An ask rule reads the command as text. The shipped rules match a command that starts with `exuno task` and goes on to `approve push`, which is how the skill tells the agent to write it. Claude Code does not ask when the same command is written another way, such as with a full path to the binary.
+- On Codex no prompt from the host stands behind the push approval. The agent asks in the conversation, and nothing checks that it did.
+- Codex skips the three hooks until you have trusted them with `/hooks`. A hook entry that changes in an exuno update needs your trust again.
+- A tool that shares a skills folder with Codex sees the skill there. Antigravity uses `.agents/skills` too.
+- `exuno skills list` shows your project's own skills and does not list `long-task`.
+- The hooks and ask rules are joined by whole entry. If your source holds a shipped hook group in a changed form, with another `timeout` or with a hook of your own inside it, the shipped group is added again and `exuno task hook` runs twice for that event. Keep your own hooks in groups of their own.
+- With the feature on, sync writes the settings or hooks file with sorted keys and two-space indent, so the first sync after you turn it on can show a large diff in that file. Turning it off brings back the copy of your source.
+- A tool whose YAML sets `targets.skills.source` reads its skills from that folder only and does not get the built-in `long-task` skill.
