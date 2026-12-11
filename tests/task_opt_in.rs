@@ -426,10 +426,15 @@ fn a_sync_that_leaves_codex_out_keeps_its_task_skill_in_the_shared_folder() {
 
 #[test]
 fn the_task_skill_leaves_the_shared_folder_when_no_wired_tool_keeps_it() {
-    for (block, codex) in [
-        ("", None),
-        ("tasks:\n  enabled: false\n", None),
-        (TASKS_ON, Some("targets:\n  tasks:\n    enabled: false\n")),
+    for (block, codex, args) in [
+        ("", None, &["sync"][..]),
+        ("tasks:\n  enabled: false\n", None, &["sync"][..]),
+        (
+            TASKS_ON,
+            Some("targets:\n  tasks:\n    enabled: false\n"),
+            &["sync"][..],
+        ),
+        ("", None, &["sync", "--only", "antigravity"][..]),
     ] {
         let project = shared_skills_project();
         let config = project.read(".ai/exuno.yaml");
@@ -437,8 +442,11 @@ fn the_task_skill_leaves_the_shared_folder_when_no_wired_tool_keeps_it() {
         if let Some(codex) = codex {
             project.write(".ai/src/tools/codex.yaml", codex);
         }
-        sync(&project);
-        assert!(!project.exists(".agents/skills/long-task"), "{block:?}");
+        project.exuno().args(args).assert().success();
+        assert!(
+            !project.exists(".agents/skills/long-task"),
+            "{block:?} {args:?}"
+        );
     }
 }
 
@@ -456,4 +464,36 @@ fn a_tool_sharing_the_skills_folder_still_ships_the_projects_own_long_task_skill
         .assert()
         .success();
     assert!(project.read(SHARED_SKILL).contains("Our own long task"));
+}
+
+#[test]
+fn skills_hide_and_the_task_hooks_share_the_claude_settings_file() {
+    let project = project(&["claude"]);
+    project.append(".ai/exuno.yaml", "skills:\n  hide:\n    - bloc\n");
+    sync(&project);
+    let hide_only = project.read(".claude/settings.json");
+
+    turn_tasks_on(&project);
+    let output = project.exuno().arg("sync").assert().success();
+    let log = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+    assert!(
+        log.contains("+ skills.hide + tasks → .claude/settings.json"),
+        "{log}"
+    );
+    let settings = json(&project, ".claude/settings.json");
+    for event in ["PreToolUse", "SessionStart", "Stop"] {
+        assert!(
+            hook_commands(&settings, event).contains(&"exuno task hook claude".to_string()),
+            "{event}"
+        );
+    }
+    assert_eq!(settings["skillOverrides"]["bloc"], "off");
+    let both = project.read(".claude/settings.json");
+    sync(&project);
+    assert_eq!(project.read(".claude/settings.json"), both);
+    project.exuno().arg("check").assert().success();
+
+    turn_tasks_off(&project);
+    sync(&project);
+    assert_eq!(project.read(".claude/settings.json"), hide_only);
 }
