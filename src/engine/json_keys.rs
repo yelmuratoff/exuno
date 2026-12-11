@@ -107,6 +107,11 @@ pub fn with_fragment(source: &str, fragment: &str) -> Result<String, String> {
     Ok(render(&doc))
 }
 
+/// The key paths `text` declares, as ownership by key counts them.
+pub fn leaves(text: &str) -> Result<Vec<KeyPath>, String> {
+    Ok(declared(text)?.into_iter().map(|(path, _)| path).collect())
+}
+
 fn join(
     into: &mut Map<String, Value>,
     from: &Map<String, Value>,
@@ -540,5 +545,19 @@ mod tests {
         let source = r#"{"model": "src", "effortLevel": "high"}"#;
         let adopted = adopt(live, source, &[key("model"), key("effortLevel")]).unwrap();
         assert_eq!(adopted, "{\n  \"model\": \"ui\"\n}\n");
+    }
+
+    #[test]
+    fn leaves_lists_the_key_paths_a_document_declares() {
+        let text = r#"{"hooks": {"Stop": [], "PreToolUse": []}, "permissions": {"ask": []}}"#;
+        assert_eq!(
+            leaves(text).unwrap(),
+            [
+                key("hooks.PreToolUse"),
+                key("hooks.Stop"),
+                key("permissions.ask")
+            ]
+        );
+        assert!(leaves("[]").is_err());
     }
 }

@@ -861,3 +861,62 @@ fn adopt_refuses_to_create_a_settings_source_from_owned_keys() {
         .stderr(predicate::str::contains("exuno customize codex settings"));
     assert!(!project.exists(CODEX_SETTINGS));
 }
+
+#[test]
+fn adopt_refuses_files_that_carry_the_task_hooks() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude", "codex"]);
+    project.append(".ai/exuno.yaml", "tasks:\n  enabled: true\n");
+    project.exuno().arg("sync").assert().success();
+
+    for (dest, source) in [
+        (
+            ".claude/settings.json",
+            ".ai/src/tools/claude/settings.json",
+        ),
+        (".codex/hooks.json", ".ai/src/tools/codex/hooks.json"),
+    ] {
+        project.append(dest, "\n");
+        project
+            .exuno()
+            .args(["adopt", "--yes", dest])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "{dest} also carries the task hooks from tasks.enabled in the project config"
+            )));
+        assert!(!project.exists(source), "{source}");
+    }
+}
+
+#[test]
+fn adopt_refuses_a_keyed_settings_key_the_task_hooks_join() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude"]);
+    project.append(".ai/exuno.yaml", "tasks:\n  enabled: true\n");
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  settings:\n    ownership: keys\n",
+    );
+    project
+        .exuno()
+        .args(["customize", "claude", "settings"])
+        .assert()
+        .success();
+    project.exuno().arg("sync").assert().success();
+    let live = project.read(".claude/settings.json").replacen(
+        "exuno task hook claude",
+        "exuno task hook claude --json",
+        1,
+    );
+    project.write(".claude/settings.json", &live);
+
+    project
+        .exuno()
+        .args(["adopt", "--yes", ".claude/settings.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "hooks.PreToolUse carries the task hooks from tasks.enabled in the project config",
+        ));
+}

@@ -9,9 +9,10 @@ use std::process::Command;
 
 use super::put;
 use crate::config::payload::{self, Source};
+use crate::config::tasks::{self, Wiring};
 use crate::config::tool::Tool;
 use crate::engine::keyed::{self, Format, KeyPath, Owned};
-use crate::engine::{skill_tree, workspace::Workspace};
+use crate::engine::{json_keys, skill_tree, workspace::Workspace};
 use crate::output::help::{Help, Section};
 use crate::output::log::Log;
 use crate::output::style::Style;
@@ -118,6 +119,8 @@ pub struct Adoption {
     pub units_from_mcp: bool,
     /// Settings keys that `skills.hide` in the project config writes.
     pub hidden_keys: Vec<KeyPath>,
+    /// Key paths the task hooks of `tasks.enabled` join in this file.
+    pub task_keys: Vec<KeyPath>,
     /// What sync appends after the source, left out of the copy back.
     pub generated_tail: Vec<u8>,
 }
@@ -234,6 +237,7 @@ impl<'a> Resolver<'a> {
             keyed: false,
             units_from_mcp: false,
             hidden_keys: Vec::new(),
+            task_keys: Vec::new(),
             generated_tail: Vec::new(),
         }
     }
@@ -250,6 +254,34 @@ impl<'a> Resolver<'a> {
             .into_iter()
             .map(|name| key.split('.').map(str::to_string).chain([name]).collect())
             .collect())
+    }
+
+    /// The key paths the task hooks join in the file `target` names, when the
+    /// project turns long tasks on and `tool` takes them there.
+    fn task_keys(&self, tool: &Tool, target: Wiring) -> Result<Vec<KeyPath>, Error> {
+        if !self.project.tasks_enabled()? || tasks::wiring(tool) != Ok(Some(target)) {
+            return Ok(Vec::new());
+        }
+        match tasks::fragment(tool) {
+            Some(fragment) => json_keys::leaves(fragment).map_err(Error::Config),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn task_refusal(
+        &mut self,
+        tool: &Tool,
+        resource: &str,
+        dest_rel: &str,
+        err: &mut dyn Write,
+    ) -> Result<String, Error> {
+        let source = self
+            .payload_source(tool, resource, err)?
+            .map(|source| self.strip_root(&source.shown()))
+            .unwrap_or_default();
+        Ok(format!(
+            "{dest_rel} also carries the task hooks from tasks.enabled in the project config. Edit {source} instead."
+        ))
     }
 
     /// `_adopt_try_tool`: `None` when the tool produces no such output.
@@ -278,11 +310,13 @@ impl<'a> Resolver<'a> {
                     && tool.flag("targets.mcp.enabled") != Some(false)
                     && self.payload_source(tool, "mcp", err)?.is_some();
                 let hidden_keys = self.hidden_keys(tool)?;
+                let task_keys = self.task_keys(tool, Wiring::Settings)?;
                 let found = self.payload_target(tool, self.adoption(tool, "settings", dest))?;
                 return Ok(Some(found.map(|found| Adoption {
                     keyed: true,
                     units_from_mcp,
                     hidden_keys,
+                    task_keys,
                     ..found
                 })));
             }
@@ -294,6 +328,11 @@ impl<'a> Resolver<'a> {
                 return Ok(Some(Err(format!(
                     "{dest_rel} also carries skills.hide from the project config. Edit {settings} instead."
                 ))));
+            }
+            if !self.task_keys(tool, Wiring::Settings)?.is_empty() {
+                return Ok(Some(Err(
+                    self.task_refusal(tool, "settings", dest_rel, err)?
+                )));
             }
             if tool.value("targets.mcp.format") == "codex_toml"
                 && let Some(mcp) = self.payload_source(tool, "mcp", err)?
@@ -325,6 +364,9 @@ impl<'a> Resolver<'a> {
         }
         for resource in ["mcp", "hooks"] {
             if self.dest_for(tool, resource).as_deref() == Some(abs) {
+                if resource == "hooks" && !self.task_keys(tool, Wiring::Hooks)?.is_empty() {
+                    return Ok(Some(Err(self.task_refusal(tool, "hooks", dest_rel, err)?)));
+                }
                 let found = self.payload_target(tool, self.adoption(tool, resource, dest))?;
                 let keyed = resource == "mcp" && tool.keyed("mcp", self.paths.root_is_home());
                 return Ok(Some(found.map(|found| Adoption { keyed, ..found })));
@@ -825,6 +867,12 @@ fn keyed_adoption(
     if let Some(key) = keys.iter().find(|key| found.hidden_keys.contains(key)) {
         return Ok(Err(format!(
             "{} comes from skills.hide in the project config; edit that list instead",
+            keyed::display(key)
+        )));
+    }
+    if let Some(key) = keys.iter().find(|key| found.task_keys.contains(key)) {
+        return Ok(Err(format!(
+            "{} carries the task hooks from tasks.enabled in the project config; edit the settings source instead",
             keyed::display(key)
         )));
     }
