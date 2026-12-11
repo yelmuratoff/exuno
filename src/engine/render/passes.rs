@@ -311,12 +311,13 @@ fn sync_steps(
     checkpoint(s)?;
     sync_memory_step(s, run, tool, dests)?;
     checkpoint(s)?;
-    sync_skills_step(s, run, tool, dests, display)?;
+    let keep_task_skill = wiring.is_none() && wired_tool_shares_skills(s, run, tool, dests);
+    sync_skills_step(s, run, tool, dests, display, keep_task_skill)?;
     checkpoint(s)?;
     sync_commands_step(s, run, tool, dests, display)?;
     checkpoint(s)?;
     if wiring.is_none() {
-        remove_task_outputs(s, run, tool, dests)?;
+        remove_task_outputs(s, run, tool, dests, keep_task_skill)?;
         checkpoint(s)?;
     }
     sync_subagents_step(s, run, tool, dests, display)?;
@@ -387,8 +388,15 @@ fn remove_legacy_outputs(s: &mut Session, tool: &Tool) -> Step {
 
 /// Removes the `long-task` skill and command an earlier sync wrote for a tool
 /// that takes no task wiring now, where no source directory is left for the
-/// ordinary prune to work from.
-fn remove_task_outputs(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -> Step {
+/// ordinary prune to work from. `keep_task_skill` leaves the skill to the
+/// wired tool that shares the skills folder.
+fn remove_task_outputs(
+    s: &mut Session,
+    run: &Run,
+    tool: &Tool,
+    dests: &Dests,
+    keep_task_skill: bool,
+) -> Step {
     let name = tasks::NAME;
     let mut stale: Vec<String> = Vec::new();
     let configured = tool.value("targets.skills.source");
@@ -397,7 +405,7 @@ fn remove_task_outputs(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -
     } else {
         configured
     };
-    if !dests.skills.is_empty() && source_missing(s, &skills_source) {
+    if !keep_task_skill && !dests.skills.is_empty() && source_missing(s, &skills_source) {
         stale.push(format!("{}/{name}", dests.skills));
     }
     if source_missing(s, &run.sources.commands) {
@@ -433,6 +441,26 @@ fn remove_task_outputs(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -
 
 fn source_missing(s: &Session, raw: &str) -> bool {
     raw.is_empty() || !s.ws.is_dir(&s.paths.absolute(raw))
+}
+
+/// Whether another enabled tool that takes the task wiring writes its skills
+/// to `dests.skills`, selected in this run or not. A tool with an unknown
+/// wiring counts as unwired here; its own turn reports it.
+fn wired_tool_shares_skills(s: &Session, run: &Run, tool: &Tool, dests: &Dests) -> bool {
+    if !run.tasks || dests.skills.is_empty() {
+        return false;
+    }
+    run.enabled
+        .iter()
+        .filter(|slug| **slug != tool.slug)
+        .map(|slug| load_tool(s, slug))
+        .any(|other| {
+            let raw = other.value("targets.skills.dest");
+            matches!(tasks::wiring(&other), Ok(Some(_)))
+                && other.flag("targets.skills.enabled") != Some(false)
+                && !raw.is_empty()
+                && s.paths.absolute(&raw) == dests.skills
+        })
 }
 
 /// `cleanup_tool`: remove the outputs a disabled tool's earlier syncs recorded,
@@ -529,7 +557,7 @@ fn remove_recorded_outputs(
 #[cfg(test)]
 mod tests {
     use crate::engine::render::test_support::{file, project, text_of};
-    use crate::engine::render::{Env, render};
+    use crate::engine::render::{Env, Selection, render, render_selected};
     use crate::engine::session::test_session;
 
     #[test]
@@ -641,11 +669,25 @@ mod tests {
         render(&mut first, &Env::default()).unwrap();
         assert!(text_of(&first, skill).starts_with("---\nname: long-task\n"));
 
-        let mut later = project();
-        file(&mut later, "/proj/.ai/exuno.yaml", config);
-        file(&mut later, skill, "old");
-        later.activate_manifest([".agents/skills/long-task/SKILL.md".to_string()].into());
-        render(&mut later, &Env::default()).unwrap();
-        assert!(text_of(&later, skill).starts_with("---\nname: long-task\n"));
+        for only in ["", "antigravity"] {
+            let mut later = project();
+            file(&mut later, "/proj/.ai/exuno.yaml", config);
+            file(&mut later, skill, "old");
+            later.activate_manifest([".agents/skills/long-task/SKILL.md".to_string()].into());
+            let selection = Selection {
+                only: only.into(),
+                ..Selection::default()
+            };
+            render_selected(&mut later, &Env::default(), selection).unwrap();
+            assert!(later.ws.is_file(skill), "{only:?}");
+            assert!(
+                !later
+                    .log
+                    .lines()
+                    .iter()
+                    .any(|(_, line)| line.contains("Removed: .agents/skills/long-task")),
+                "{only:?}"
+            );
+        }
     }
 }

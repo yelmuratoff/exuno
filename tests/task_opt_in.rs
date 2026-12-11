@@ -379,3 +379,81 @@ fn a_projects_own_long_task_skill_and_command_win() {
         assert!(project.read(rel).contains("Ours."), "{rel}");
     }
 }
+
+const SHARED_SKILL: &str = ".agents/skills/long-task/SKILL.md";
+
+/// Antigravity and Codex both write `.agents/skills`, after a first sync with tasks on.
+fn shared_skills_project() -> Project {
+    let project = project(&["antigravity", "codex"]);
+    turn_tasks_on(&project);
+    sync(&project);
+    assert!(project.exists(SHARED_SKILL));
+    project
+}
+
+/// A log line that removes the task skill from `.agents/skills`, or counts a
+/// removal there.
+fn removes_from_shared_skills(log: &str) -> bool {
+    log.lines().any(|line| {
+        line.contains("Removed: .agents/skills/long-task")
+            || line.contains("Would remove: .agents/skills/long-task")
+            || (line.contains("→ .agents/skills/") && line.contains(" removed)"))
+    })
+}
+
+#[test]
+fn a_sync_with_a_tool_sharing_the_skills_folder_does_not_remove_the_task_skill() {
+    let project = shared_skills_project();
+    for args in [&["sync"][..], &["sync", "--dry-run"][..]] {
+        let output = project.exuno().args(args).assert().success();
+        let log = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+        assert!(!removes_from_shared_skills(&log), "{args:?}\n{log}");
+    }
+}
+
+#[test]
+fn a_sync_that_leaves_codex_out_keeps_its_task_skill_in_the_shared_folder() {
+    let project = shared_skills_project();
+    for args in [
+        ["sync", "--only", "antigravity"],
+        ["sync", "--skip", "codex"],
+    ] {
+        project.exuno().args(args).assert().success();
+        assert!(project.exists(SHARED_SKILL), "{args:?}");
+        project.exuno().arg("check").assert().success();
+    }
+}
+
+#[test]
+fn the_task_skill_leaves_the_shared_folder_when_no_wired_tool_keeps_it() {
+    for (block, codex) in [
+        ("", None),
+        ("tasks:\n  enabled: false\n", None),
+        (TASKS_ON, Some("targets:\n  tasks:\n    enabled: false\n")),
+    ] {
+        let project = shared_skills_project();
+        let config = project.read(".ai/exuno.yaml");
+        project.write(".ai/exuno.yaml", &config.replace(TASKS_ON, block));
+        if let Some(codex) = codex {
+            project.write(".ai/src/tools/codex.yaml", codex);
+        }
+        sync(&project);
+        assert!(!project.exists(".agents/skills/long-task"), "{block:?}");
+    }
+}
+
+#[test]
+fn a_tool_sharing_the_skills_folder_still_ships_the_projects_own_long_task_skill() {
+    let project = project(&["antigravity", "codex"]);
+    project.write(
+        ".ai/src/skills/long-task/SKILL.md",
+        "---\nname: long-task\ndescription: Our own long task\n---\n\nOurs.\n",
+    );
+    turn_tasks_on(&project);
+    project
+        .exuno()
+        .args(["sync", "--only", "antigravity"])
+        .assert()
+        .success();
+    assert!(project.read(SHARED_SKILL).contains("Our own long task"));
+}

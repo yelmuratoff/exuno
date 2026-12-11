@@ -271,6 +271,7 @@ pub(super) fn sync_skills_step(
     tool: &Tool,
     dests: &Dests,
     display: &str,
+    keep_task_skill: bool,
 ) -> Step {
     let src_skills = tool_source(s, tool, "skills", &run.sources.skills, display)?;
     let filter = tool.target_filter("skills");
@@ -278,7 +279,15 @@ pub(super) fn sync_skills_step(
     if !dests.skills.is_empty() {
         refuse_hidden_skill_names(s, &src_skills, &filter, &hidden_skills(run))?;
         refuse_skill_collisions(s, &src_skills, &filter)?;
-        let effective = filter.excluding("command-*");
+        let mut effective = filter.excluding("command-*");
+        if keep_task_skill
+            && !skill_tree::discover(&s.ws, &src_skills)
+                .skills
+                .iter()
+                .any(|skill| skill.name == tasks::NAME)
+        {
+            effective = effective.excluding(tasks::NAME);
+        }
         file_ops::sync_skills_dir(s, &src_skills, &dests.skills, &effective)
             .map_err(|e| io(s, e))?;
         let written: Vec<String> = skill_tree::discover(&s.ws, &src_skills)
