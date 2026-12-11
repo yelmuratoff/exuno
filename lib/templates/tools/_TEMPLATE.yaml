@@ -206,6 +206,14 @@ targets:
   # memory:
   #   import: "@{index}"
 
+  # Long tasks (acts only with `tasks.enabled: true` in exuno.yaml). `wiring`
+  # names the file that takes the task hooks: `settings` or `hooks`. That file
+  # must be JSON, and exuno must ship the entries for the tool, which it does
+  # for Claude Code, Codex and their `base:` variants. `enabled: false` leaves
+  # one tool out.
+  # tasks:
+  #   wiring: settings
+
   # `profile_scoped: false` works on any target: `exuno profile add` keeps
   # the base dest instead of rewriting it into the profile's config home, for
   # project-level content every home shares.

@@ -54,6 +54,8 @@ pub struct Run {
     pub version_pin: version::Mode,
     pub retention: backup::Retention,
     pub memory: Option<crate::config::memory::Settings>,
+    /// `tasks.enabled` in the project config.
+    pub tasks: bool,
     pub(super) skip_post_sync: bool,
     pub(super) allow_post_sync: bool,
     pub sources: Sources,

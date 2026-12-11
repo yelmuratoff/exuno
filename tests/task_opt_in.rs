@@ -1,0 +1,263 @@
+//! `tasks.enabled` in `exuno.yaml`: the hooks, the ask rule, the skill and
+//! the command `sync` ships to Claude Code and Codex, and their removal when
+//! the key goes off.
+
+mod common;
+
+use common::Project;
+use predicates::prelude::*;
+
+const TASKS_ON: &str = "tasks:\n  enabled: true\n";
+const GUARD: &str = "${CLAUDE_PROJECT_DIR}/.claude/hooks/agentsync-guard.sh";
+
+/// A project as `init` leaves it with `tools` enabled and no `tasks` key.
+fn project(tools: &[&str]) -> Project {
+    let project = Project::seeded(&[]);
+    project.enable_tools(tools);
+    project
+}
+
+fn turn_tasks_on(project: &Project) {
+    project.append(".ai/exuno.yaml", TASKS_ON);
+}
+
+fn turn_tasks_off(project: &Project) {
+    let config = project.read(".ai/exuno.yaml");
+    assert!(config.contains(TASKS_ON));
+    project.write(".ai/exuno.yaml", &config.replace(TASKS_ON, ""));
+}
+
+fn sync(project: &Project) {
+    project.exuno().arg("sync").assert().success();
+}
+
+fn json(project: &Project, rel: &str) -> serde_json::Value {
+    serde_json::from_str(&project.read(rel)).unwrap()
+}
+
+/// Every hook command under `hooks.<event>` of a settings or hooks document.
+fn hook_commands(doc: &serde_json::Value, event: &str) -> Vec<String> {
+    doc["hooks"][event]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+        .filter_map(|hook| hook["command"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The two files the hooks join, as text.
+fn wired_files(project: &Project) -> (String, String) {
+    (
+        project.read(".claude/settings.json"),
+        project.read(".codex/hooks.json"),
+    )
+}
+
+#[test]
+fn sync_wires_no_task_hooks_unless_the_project_turns_tasks_on() {
+    for block in ["", "tasks:\n  enabled: false\n"] {
+        let project = project(&["claude", "codex"]);
+        project.append(".ai/exuno.yaml", block);
+        sync(&project);
+        let (settings, hooks) = wired_files(&project);
+        assert!(!settings.contains("exuno task"), "{block:?}");
+        assert!(!hooks.contains("exuno task"), "{block:?}");
+    }
+}
+
+#[test]
+fn sync_wires_the_three_hooks_and_the_ask_rule_for_claude() {
+    let project = project(&["claude"]);
+    turn_tasks_on(&project);
+    sync(&project);
+
+    let settings = json(&project, ".claude/settings.json");
+    for event in ["SessionStart", "Stop"] {
+        assert_eq!(
+            hook_commands(&settings, event),
+            ["exuno task hook claude"],
+            "{event}"
+        );
+    }
+    assert_eq!(
+        hook_commands(&settings, "PreToolUse"),
+        [GUARD, "exuno task hook claude"]
+    );
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][1]["matcher"],
+        "Bash|PowerShell"
+    );
+    assert_eq!(settings["includeCoAuthoredBy"], false);
+    assert_eq!(
+        settings["permissions"]["ask"],
+        serde_json::json!([
+            "Bash(git push *)",
+            "Bash(git reset --hard *)",
+            "Bash(git rebase *)",
+            "Bash(exuno task approve push*)",
+            "Bash(exuno task * approve push*)",
+            "Bash(exuno task approve * push*)",
+            "PowerShell(exuno task approve push*)",
+            "PowerShell(exuno task * approve push*)",
+            "PowerShell(exuno task approve * push*)"
+        ])
+    );
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn sync_wires_the_three_hooks_into_the_codex_hooks_file() {
+    let project = project(&["codex"]);
+    turn_tasks_on(&project);
+    sync(&project);
+
+    let hooks = json(&project, ".codex/hooks.json");
+    for event in ["PreToolUse", "SessionStart", "Stop"] {
+        assert_eq!(
+            hook_commands(&hooks, event),
+            ["exuno task hook codex"],
+            "{event}"
+        );
+    }
+    assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+    assert!(hooks.get("permissions").is_none());
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn a_second_sync_with_tasks_on_changes_nothing() {
+    let project = project(&["claude", "codex"]);
+    turn_tasks_on(&project);
+    sync(&project);
+    let first = wired_files(&project);
+    sync(&project);
+    assert_eq!(wired_files(&project), first);
+}
+
+#[test]
+fn turning_tasks_off_takes_the_hooks_back_out() {
+    for off in ["", "tasks:\n  enabled: false\n"] {
+        let project = project(&["claude", "codex"]);
+        sync(&project);
+        let plain = wired_files(&project);
+
+        turn_tasks_on(&project);
+        sync(&project);
+        assert_ne!(wired_files(&project), plain, "{off:?}");
+
+        let config = project.read(".ai/exuno.yaml");
+        project.write(".ai/exuno.yaml", &config.replace(TASKS_ON, off));
+        sync(&project);
+        assert_eq!(wired_files(&project), plain, "{off:?}");
+    }
+}
+
+#[test]
+fn a_keyed_settings_file_gains_and_loses_only_the_task_entries() {
+    let project = project(&["claude"]);
+    project.write(
+        ".ai/src/tools/claude.yaml",
+        "targets:\n  settings:\n    ownership: keys\n",
+    );
+    project
+        .exuno()
+        .args(["customize", "claude", "settings"])
+        .assert()
+        .success();
+    sync(&project);
+    let live = project
+        .read(".claude/settings.json")
+        .replacen('{', "{\n  \"appWrote\": true,", 1);
+    project.write(".claude/settings.json", &live);
+
+    turn_tasks_on(&project);
+    sync(&project);
+    let on = json(&project, ".claude/settings.json");
+    assert_eq!(on["appWrote"], true);
+    assert_eq!(hook_commands(&on, "Stop"), ["exuno task hook claude"]);
+    assert_eq!(on["permissions"]["ask"].as_array().unwrap().len(), 9);
+
+    turn_tasks_off(&project);
+    sync(&project);
+    let off = json(&project, ".claude/settings.json");
+    assert_eq!(off["appWrote"], true);
+    assert!(off["hooks"].get("Stop").is_none());
+    assert!(off["hooks"].get("SessionStart").is_none());
+    assert_eq!(hook_commands(&off, "PreToolUse"), [GUARD]);
+    assert_eq!(off["permissions"]["ask"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_tool_can_stay_out_of_tasks() {
+    let project = project(&["claude", "codex"]);
+    project.write(
+        ".ai/src/tools/codex.yaml",
+        "targets:\n  tasks:\n    enabled: false\n",
+    );
+    turn_tasks_on(&project);
+    sync(&project);
+    let (settings, hooks) = wired_files(&project);
+    assert!(settings.contains("exuno task hook claude"));
+    assert!(!hooks.contains("exuno task"));
+}
+
+#[test]
+fn a_tool_without_task_wiring_gets_no_hooks() {
+    let project = project(&["claude", "cursor"]);
+    turn_tasks_on(&project);
+    sync(&project);
+    assert!(!project.read(".cursor/hooks.json").contains("exuno task"));
+}
+
+#[test]
+fn a_dry_run_names_the_task_wiring_and_writes_nothing() {
+    let project = project(&["claude", "codex"]);
+    turn_tasks_on(&project);
+    project
+        .exuno()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "+ tasks → .claude/settings.json (dry-run)",
+        ))
+        .stderr(predicate::str::contains(
+            "+ tasks → .codex/hooks.json (dry-run)",
+        ));
+    assert!(!project.exists(".claude/settings.json"));
+    assert!(!project.exists(".codex/hooks.json"));
+}
+
+#[test]
+fn a_config_home_takes_the_task_wiring_and_gives_it_back() {
+    let project = project(&["claude", "codex"]);
+    let home = project.path().to_str().unwrap().to_string();
+    let run = |args: &[&str]| project.exuno().env("HOME", &home).args(args).assert();
+
+    turn_tasks_on(&project);
+    run(&["sync"]).success();
+    let settings = json(&project, ".claude/settings.json");
+    let hooks = json(&project, ".codex/hooks.json");
+    for event in ["PreToolUse", "SessionStart", "Stop"] {
+        assert!(
+            hook_commands(&settings, event).contains(&"exuno task hook claude".to_string()),
+            "{event}"
+        );
+        assert_eq!(
+            hook_commands(&hooks, event),
+            ["exuno task hook codex"],
+            "{event}"
+        );
+    }
+    let wired = wired_files(&project);
+    run(&["check"]).success();
+    run(&["sync"]).success();
+    assert_eq!(wired_files(&project), wired);
+
+    turn_tasks_off(&project);
+    run(&["sync"]).success();
+    let (settings, hooks) = wired_files(&project);
+    assert!(!settings.contains("exuno task"));
+    assert!(!hooks.contains("exuno task"));
+}

@@ -33,6 +33,11 @@ targets:
   memory:
     import: "@{index}"
 
+  # With tasks.enabled in exuno.yaml, the settings file takes the three
+  # `exuno task hook claude` hooks and the ask rules for `exuno task approve push`.
+  tasks:
+    wiring: settings
+
   # Blocks edits to generated files; wired up by hooks.PreToolUse in settings.
   # Not profile-scoped: settings reference it through ${CLAUDE_PROJECT_DIR}, so
   # every config home shares this one script instead of getting a dead copy.

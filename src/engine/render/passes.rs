@@ -2,7 +2,7 @@
 
 use super::steps::{
     sync_commands_step, sync_manifests_step, sync_memory_step, sync_payloads_step, sync_rules_step,
-    sync_skills_step, sync_subagents_step,
+    sync_skills_step, sync_subagents_step, task_wiring,
 };
 use super::tools::{self, load_tool};
 use super::{Run, Step, Stop, TARGET_KEYS, checkpoint, io};
@@ -268,6 +268,7 @@ fn sync_tool(s: &mut Session, run: &mut Run, slug: &str) -> Step {
     run.printed = true;
     let dests = resolve_dests(s, &tool, &display);
     s.log.info(&format!("Syncing {display}"));
+    let wiring = task_wiring(s, run, &tool)?;
 
     if !dests.agents.is_empty() {
         let src = tool_source(s, &tool, "agents", &run.sources.agents, &display)?;
@@ -286,7 +287,7 @@ fn sync_tool(s: &mut Session, run: &mut Run, slug: &str) -> Step {
     checkpoint(s)?;
     sync_manifests_step(s, &tool, &dests)?;
     checkpoint(s)?;
-    sync_payloads_step(s, run, &tool, &dests)?;
+    sync_payloads_step(s, run, &tool, &dests, wiring.as_ref())?;
     checkpoint(s)?;
     if !run.profile_tools.contains(slug) {
         remove_legacy_outputs(s, &tool)?;

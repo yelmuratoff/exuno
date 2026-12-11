@@ -29,6 +29,7 @@ src/config/                    → what a project and the engine declare:
   edit_paths.rs                                    where payload overrides are edited.
   mcp_catalog.rs                                   bounded, read-only MCP catalog manifests.
   memory.rs                                        the project memory store and the section sync adds to agents files.
+  tasks.rs                                         the `tasks.enabled` key, a tool's task wiring, and the shipped hook entries.
   skill_metadata.rs / skill_cards.rs / skill_source.rs  `SKILL.md` frontmatter, the skill-card TSV, the pinned Git blob behind a card.
   command_surfaces.rs                              what a source has a tool run: MCP commands, hooks, skill scripts.
   names.rs / leftovers.rs                          the `agentsync`/`exuno` spellings kept until 1.0, and what a project still has to rename.

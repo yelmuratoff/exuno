@@ -6,6 +6,7 @@ use super::passes::{Dests, source_path, tool_source};
 use super::{Run, Step, Stop, io, tools};
 use crate::config::memory;
 use crate::config::skill_metadata;
+use crate::config::tasks::{self, Wiring};
 use crate::config::tool::Tool;
 use crate::engine::filters::Filter;
 use crate::engine::frontmatter;
@@ -603,14 +604,97 @@ pub(super) fn sync_manifests_step(s: &mut Session, tool: &Tool, dests: &Dests) -
     Ok(())
 }
 
+/// The task hooks one tool takes in this run: the file they join and the
+/// shipped entries.
+pub(super) struct TaskWiring {
+    target: Wiring,
+    fragment: &'static str,
+}
+
+/// What `tasks.enabled` gives `tool`: `None` with the key off and for a tool
+/// that takes no task hooks. A wiring this build cannot serve stops the run.
+pub(super) fn task_wiring(
+    s: &mut Session,
+    run: &Run,
+    tool: &Tool,
+) -> Result<Option<TaskWiring>, Stop> {
+    if !run.tasks {
+        return Ok(None);
+    }
+    let display = tool.display_name();
+    let target = match tasks::wiring(tool) {
+        Ok(Some(target)) => target,
+        Ok(None) => return Ok(None),
+        Err(value) => {
+            s.log.error(&format!(
+                "Unknown targets.tasks.wiring for {display}: {value} (expected settings or hooks)"
+            ));
+            return Err(Stop(1));
+        }
+    };
+    let Some(fragment) = tasks::fragment(tool) else {
+        s.log
+            .error(&format!("Exuno ships no task hooks for {display}"));
+        s.log.err(format!(
+            "  • Remove targets.tasks.wiring from .ai/src/tools/{}.yaml",
+            tool.slug
+        ));
+        return Err(Stop(1));
+    };
+    if target == Wiring::Settings && tool.composed() {
+        s.log.error(&format!(
+            "Task hooks cannot join the settings of {display}: that file is composed with its MCP servers"
+        ));
+        s.log
+            .err("  • Set targets.tasks.wiring: hooks for this tool".to_string());
+        return Err(Stop(1));
+    }
+    Ok(Some(TaskWiring { target, fragment }))
+}
+
+/// `text` with the shipped task entries joined in, for the JSON file at `dest`.
+fn wire_tasks(s: &mut Session, dest: &str, text: &str, fragment: &str) -> Result<String, Stop> {
+    let shown = s.display(dest);
+    if keyed::Format::of(dest) != Some(keyed::Format::Json) {
+        s.log.error(&format!(
+            "Cannot wire task hooks into {shown}: only a JSON file can take them"
+        ));
+        s.log.err(
+            "  • Point targets.tasks.wiring at a JSON target, or set targets.tasks.enabled: false for this tool"
+                .to_string(),
+        );
+        return Err(Stop(1));
+    }
+    json_keys::with_fragment(text, fragment).map_err(|reason| {
+        s.log
+            .error(&format!("Cannot wire task hooks into {shown}: {reason}"));
+        s.log
+            .err("  • Fix the source of that file, then re-run sync".to_string());
+        Stop(1)
+    })
+}
+
 /// The settings and MCP sources a tool's payload pass reads, whether each
-/// target's file is owned by key, and the skills its settings hide.
+/// target's file is owned by key, the skills its settings hide, and the task
+/// hooks its settings take.
 struct Payload {
     settings: Option<String>,
     mcp: Option<String>,
     keyed_settings: bool,
     keyed_mcp: bool,
     hidden: Option<HiddenSkills>,
+    tasks: Option<&'static str>,
+}
+
+impl Payload {
+    /// What joined the settings source, for the line that reports the write.
+    fn joined(&self) -> &'static str {
+        match (self.hidden.is_some(), self.tasks.is_some()) {
+            (true, true) => "skills.hide + tasks",
+            (false, true) => "tasks",
+            _ => "skills.hide",
+        }
+    }
 }
 
 /// The settings entries that keep a tool from loading the `skills.hide`
@@ -644,7 +728,13 @@ impl HiddenSkills {
     }
 }
 
-pub(super) fn sync_payloads_step(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -> Step {
+pub(super) fn sync_payloads_step(
+    s: &mut Session,
+    run: &Run,
+    tool: &Tool,
+    dests: &Dests,
+    wiring: Option<&TaskWiring>,
+) -> Step {
     check_ownership_values(s, tool)?;
     let source = |s: &mut Session, resource: &str, dest: &str| {
         if dest.is_empty() {
@@ -664,6 +754,9 @@ pub(super) fn sync_payloads_step(s: &mut Session, run: &Run, tool: &Tool, dests:
             value: tool.value("targets.settings.hide_skills_value"),
             names,
         }),
+        tasks: wiring
+            .filter(|wiring| wiring.target == Wiring::Settings)
+            .map(|wiring| wiring.fragment),
     };
     if sources.hidden.is_some() && sources.settings.is_none() {
         s.log.warning(&format!(
@@ -671,6 +764,7 @@ pub(super) fn sync_payloads_step(s: &mut Session, run: &Run, tool: &Tool, dests:
             tool.display_name()
         ));
     }
+    let mut wired = sources.tasks.is_some() && sources.settings.is_some();
     match tool.value("targets.mcp.format").as_str() {
         "codex_toml" => sync_codex_payload(s, tool, dests, &sources)?,
         "opencode_json" => sync_opencode_payload(s, tool, dests, &sources)?,
@@ -682,11 +776,29 @@ pub(super) fn sync_payloads_step(s: &mut Session, run: &Run, tool: &Tool, dests:
             continue;
         }
         if let Some(src) = payload::resolve_source(s, tool, resource).filter(|p| s.ws.is_file(p)) {
+            if resource == "hooks"
+                && let Some(wiring) = wiring.filter(|wiring| wiring.target == Wiring::Hooks)
+            {
+                let text = read_text(s, Some(&src), "hooks")?;
+                let text = wire_tasks(s, dest, &text, wiring.fragment)?;
+                write_joined(s, &src, dest, text, "tasks")?;
+                wired = true;
+                continue;
+            }
             file_ops::copy_file(s, &src, dest).map_err(|e| io(s, e))?;
             if resource == "guard" && !s.dry_run {
                 s.ws.make_executable(dest).map_err(|e| io(s, e))?;
             }
         }
+    }
+    if let Some(wiring) = wiring
+        && !wired
+    {
+        s.log.warning(&format!(
+            "tasks.enabled has no {} file to land in for {}",
+            wiring.target.target(),
+            tool.display_name()
+        ));
     }
     Ok(())
 }
@@ -747,7 +859,7 @@ fn sync_opencode_payload(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payloa
             return merge_keyed(s, &dests.settings, &desired, "OpenCode settings and MCP");
         }
         guard_whole_file(s, tool, "settings", &dests.settings)?;
-        return write_settings(s, settings, &dests.settings, desired);
+        return write_joined(s, settings, &dests.settings, desired, p.joined());
     }
     guard_whole_file(s, tool, "settings", &dests.settings)?;
     match &p.mcp {
@@ -761,17 +873,20 @@ fn sync_opencode_payload(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payloa
 
 fn sync_copied_payloads(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payload) -> Step {
     if let Some(settings) = &p.settings {
-        if p.keyed_settings || p.hidden.is_some() {
+        if p.keyed_settings || p.hidden.is_some() || p.tasks.is_some() {
             let mut desired = read_text(s, Some(settings), "settings")?;
             if let Some(hidden) = &p.hidden {
                 desired = hidden.apply(s, &dests.settings, &desired)?;
+            }
+            if let Some(fragment) = p.tasks {
+                desired = wire_tasks(s, &dests.settings, &desired, fragment)?;
             }
             if p.keyed_settings {
                 let what = s.display(settings);
                 merge_keyed(s, &dests.settings, &desired, &what)?;
             } else {
                 guard_whole_file(s, tool, "settings", &dests.settings)?;
-                write_settings(s, settings, &dests.settings, desired)?;
+                write_joined(s, settings, &dests.settings, desired, p.joined())?;
             }
         } else {
             guard_whole_file(s, tool, "settings", &dests.settings)?;
@@ -792,10 +907,10 @@ fn sync_copied_payloads(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payload
     Ok(())
 }
 
-/// The whole settings file written from `text`, which `src` became once the
-/// `skills.hide` entries joined it.
-fn write_settings(s: &mut Session, src: &str, dest: &str, text: String) -> Step {
-    let line = format!("{} + skills.hide → {}", s.display(src), s.display(dest));
+/// The whole file at `dest` written from `text`, which `src` became once
+/// `joined` (the `skills.hide` entries, the task hooks, or both) joined it.
+fn write_joined(s: &mut Session, src: &str, dest: &str, text: String, joined: &str) -> Step {
+    let line = format!("{} + {joined} → {}", s.display(src), s.display(dest));
     if s.dry_run {
         s.log.step(&format!("{line} (dry-run)"));
         return Ok(());
@@ -1027,7 +1142,8 @@ fn compose_opencode(
 mod tests {
     use super::skill_description;
     use crate::engine::render::test_support::{file, project, text_of};
-    use crate::engine::render::{Env, render};
+    use crate::engine::render::{Env, Stop, render};
+    use crate::engine::session::Session;
 
     #[test]
     fn inline_indexes_follow_the_agents_copy_for_codex() {
@@ -1060,5 +1176,102 @@ mod tests {
             b"Quoted: yes"
         );
         assert_eq!(skill_description(b"no frontmatter\n"), b"");
+    }
+
+    const TASKS_ON: &str = "tasks:\n  enabled: true\n";
+
+    fn logged(s: &Session, line: &str) -> bool {
+        s.log.lines().iter().any(|(_, l)| l == line)
+    }
+
+    #[test]
+    fn an_unknown_task_wiring_value_stops_the_sync() {
+        let mut s = project();
+        file(
+            &mut s,
+            "/proj/.ai/exuno.yaml",
+            &format!("tools:\n  enabled: [claude]\n{TASKS_ON}"),
+        );
+        file(
+            &mut s,
+            "/proj/.ai/src/tools/claude.yaml",
+            "targets:\n  tasks:\n    wiring: plugin\n",
+        );
+        assert_eq!(render(&mut s, &Env::default()).map(drop), Err(Stop(1)));
+        assert!(logged(
+            &s,
+            "[ERROR] Unknown targets.tasks.wiring for Claude Code: plugin (expected settings or hooks)"
+        ));
+
+        let mut off = project();
+        file(
+            &mut off,
+            "/proj/.ai/exuno.yaml",
+            "tools:\n  enabled: [claude]\n",
+        );
+        file(
+            &mut off,
+            "/proj/.ai/src/tools/claude.yaml",
+            "targets:\n  tasks:\n    wiring: plugin\n",
+        );
+        assert!(render(&mut off, &Env::default()).is_ok());
+    }
+
+    #[test]
+    fn task_hooks_cannot_join_composed_settings() {
+        let mut s = project();
+        file(
+            &mut s,
+            "/proj/.ai/exuno.yaml",
+            &format!("tools:\n  enabled: [codex]\n{TASKS_ON}"),
+        );
+        file(
+            &mut s,
+            "/proj/.ai/src/tools/codex.yaml",
+            "targets:\n  tasks:\n    wiring: settings\n",
+        );
+        assert_eq!(render(&mut s, &Env::default()).map(drop), Err(Stop(1)));
+        assert!(logged(
+            &s,
+            "[ERROR] Task hooks cannot join the settings of OpenAI Codex: that file is composed with its MCP servers"
+        ));
+    }
+
+    #[test]
+    fn a_tool_without_shipped_task_hooks_cannot_be_wired() {
+        let mut s = project();
+        file(
+            &mut s,
+            "/proj/.ai/exuno.yaml",
+            &format!("tools:\n  enabled: [cursor]\n{TASKS_ON}"),
+        );
+        file(
+            &mut s,
+            "/proj/.ai/src/tools/cursor.yaml",
+            "targets:\n  tasks:\n    wiring: hooks\n",
+        );
+        assert_eq!(render(&mut s, &Env::default()).map(drop), Err(Stop(1)));
+        assert!(logged(&s, "[ERROR] Exuno ships no task hooks for Cursor"));
+    }
+
+    #[test]
+    fn task_hooks_cannot_join_a_source_with_comments() {
+        let mut s = project();
+        file(
+            &mut s,
+            "/proj/.ai/exuno.yaml",
+            &format!("tools:\n  enabled: [claude]\n{TASKS_ON}"),
+        );
+        file(
+            &mut s,
+            "/proj/.ai/src/tools/claude/settings.json",
+            "{\n  // mine\n  \"model\": \"x\"\n}\n",
+        );
+        assert_eq!(render(&mut s, &Env::default()).map(drop), Err(Stop(1)));
+        assert!(logged(
+            &s,
+            "[ERROR] Cannot wire task hooks into .claude/settings.json: the source has comments, which JSON does not allow"
+        ));
+        assert!(!s.ws.exists("/proj/.claude/settings.json"));
     }
 }
