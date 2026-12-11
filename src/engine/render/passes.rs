@@ -1,15 +1,16 @@
 //! The per-tool passes: the personal and profile loops, `sync_tool`, its post-sync hook, and `cleanup_tool`.
 
 use super::steps::{
-    sync_commands_step, sync_manifests_step, sync_memory_step, sync_payloads_step, sync_rules_step,
-    sync_skills_step, sync_subagents_step, task_wiring,
+    TaskWiring, sync_commands_step, sync_manifests_step, sync_memory_step, sync_payloads_step,
+    sync_rules_step, sync_skills_step, sync_subagents_step, task_wiring,
 };
 use super::tools::{self, load_tool};
 use super::{Run, Step, Stop, TARGET_KEYS, checkpoint, io};
 use crate::config::tool::Tool;
 use crate::engine::session::Session;
 use crate::{
-    config::payload, config::profiles, engine::file_ops, engine::manifests, engine::overlay,
+    config::payload, config::profiles, config::tasks, engine::file_ops, engine::manifests,
+    engine::overlay,
 };
 use std::collections::BTreeMap;
 
@@ -270,29 +271,16 @@ fn sync_tool(s: &mut Session, run: &mut Run, slug: &str) -> Step {
     s.log.info(&format!("Syncing {display}"));
     let wiring = task_wiring(s, run, &tool)?;
 
-    if !dests.agents.is_empty() {
-        let src = tool_source(s, &tool, "agents", &run.sources.agents, &display)?;
-        file_ops::copy_file(s, &src, &dests.agents).map_err(|e| io(s, e))?;
+    let mut plain = None;
+    if wiring.is_some() {
+        let joined = overlay::setup_tasks(s, &run.sources).map_err(|e| io(s, e))?;
+        plain = Some(std::mem::replace(&mut run.sources, joined));
     }
-    checkpoint(s)?;
-    sync_rules_step(s, run, &tool, &dests, &display)?;
-    checkpoint(s)?;
-    sync_memory_step(s, run, &tool, &dests)?;
-    checkpoint(s)?;
-    sync_skills_step(s, run, &tool, &dests, &display)?;
-    checkpoint(s)?;
-    sync_commands_step(s, run, &tool, &dests, &display)?;
-    checkpoint(s)?;
-    sync_subagents_step(s, run, &tool, &dests, &display)?;
-    checkpoint(s)?;
-    sync_manifests_step(s, &tool, &dests)?;
-    checkpoint(s)?;
-    sync_payloads_step(s, run, &tool, &dests, wiring.as_ref())?;
-    checkpoint(s)?;
-    if !run.profile_tools.contains(slug) {
-        remove_legacy_outputs(s, &tool)?;
-        checkpoint(s)?;
+    let outcome = sync_steps(s, run, &tool, &dests, &display, wiring.as_ref());
+    if let Some(plain) = plain {
+        run.sources = plain;
     }
+    outcome?;
 
     let post_sync = tool.value("post_sync");
     if !s.dry_run && !run_post_sync_hook(s, run, &display, &post_sync)? {
@@ -302,6 +290,45 @@ fn sync_tool(s: &mut Session, run: &mut Run, slug: &str) -> Step {
         return Err(Stop(1));
     }
     run.synced += 1;
+    Ok(())
+}
+
+/// The steps of one tool's sync, reading `run.sources` as `sync_tool` set them.
+fn sync_steps(
+    s: &mut Session,
+    run: &Run,
+    tool: &Tool,
+    dests: &Dests,
+    display: &str,
+    wiring: Option<&TaskWiring>,
+) -> Step {
+    if !dests.agents.is_empty() {
+        let src = tool_source(s, tool, "agents", &run.sources.agents, display)?;
+        file_ops::copy_file(s, &src, &dests.agents).map_err(|e| io(s, e))?;
+    }
+    checkpoint(s)?;
+    sync_rules_step(s, run, tool, dests, display)?;
+    checkpoint(s)?;
+    sync_memory_step(s, run, tool, dests)?;
+    checkpoint(s)?;
+    sync_skills_step(s, run, tool, dests, display)?;
+    checkpoint(s)?;
+    sync_commands_step(s, run, tool, dests, display)?;
+    checkpoint(s)?;
+    if wiring.is_none() {
+        remove_task_outputs(s, run, tool, dests)?;
+        checkpoint(s)?;
+    }
+    sync_subagents_step(s, run, tool, dests, display)?;
+    checkpoint(s)?;
+    sync_manifests_step(s, tool, dests)?;
+    checkpoint(s)?;
+    sync_payloads_step(s, run, tool, dests, wiring)?;
+    checkpoint(s)?;
+    if !run.profile_tools.contains(&tool.slug) {
+        remove_legacy_outputs(s, tool)?;
+        checkpoint(s)?;
+    }
     Ok(())
 }
 
@@ -356,6 +383,56 @@ fn remove_legacy_outputs(s: &mut Session, tool: &Tool) -> Step {
         ));
     }
     Ok(())
+}
+
+/// Removes the `long-task` skill and command an earlier sync wrote for a tool
+/// that takes no task wiring now, where no source directory is left for the
+/// ordinary prune to work from.
+fn remove_task_outputs(s: &mut Session, run: &Run, tool: &Tool, dests: &Dests) -> Step {
+    let name = tasks::NAME;
+    let mut stale: Vec<String> = Vec::new();
+    let configured = tool.value("targets.skills.source");
+    let skills_source = if configured.is_empty() {
+        run.sources.skills.clone()
+    } else {
+        configured
+    };
+    if !dests.skills.is_empty() && source_missing(s, &skills_source) {
+        stale.push(format!("{}/{name}", dests.skills));
+    }
+    if source_missing(s, &run.sources.commands) {
+        if !dests.commands.is_empty() {
+            let extension = if tool.value("targets.commands.format") == "toml" {
+                ".toml".to_string()
+            } else {
+                let configured = tool.value("targets.commands.extension");
+                if configured.is_empty() {
+                    ".md".to_string()
+                } else {
+                    configured
+                }
+            };
+            stale.push(format!("{}/{name}{extension}", dests.commands));
+        } else if tool.value("targets.commands.as_skills") == "true" && !dests.skills.is_empty() {
+            stale.push(format!("{}/command-{name}", dests.skills));
+        }
+    }
+    for path in stale {
+        let removed = file_ops::remove_recorded(s, &path).map_err(|e| io(s, e))?;
+        if removed == 0 {
+            continue;
+        }
+        let verb = if s.dry_run { "Would remove" } else { "Removed" };
+        s.log.step(&format!(
+            "{verb} {removed} earlier long-task output(s) at {}",
+            s.display(&path)
+        ));
+    }
+    Ok(())
+}
+
+fn source_missing(s: &Session, raw: &str) -> bool {
+    raw.is_empty() || !s.ws.is_dir(&s.paths.absolute(raw))
 }
 
 /// `cleanup_tool`: remove the outputs a disabled tool's earlier syncs recorded,
@@ -453,6 +530,7 @@ fn remove_recorded_outputs(
 mod tests {
     use crate::engine::render::test_support::{file, project, text_of};
     use crate::engine::render::{Env, render};
+    use crate::engine::session::test_session;
 
     #[test]
     fn claude_renders_agents_rules_commands_payloads_and_the_engine_skill() {
@@ -517,5 +595,57 @@ mod tests {
         assert!(s.ws.is_file("/proj/.claude-hub/rules/core.md"));
         assert!(!s.ws.exists("/proj/.claude/rules/hub.md"));
         assert!(!s.ws.exists("/<agentsync-overlay>/profile"));
+    }
+
+    const OLD_TASK_OUTPUTS: [&str; 4] = [
+        ".claude/skills/long-task/SKILL.md",
+        ".claude/commands/long-task.md",
+        ".agents/skills/long-task/SKILL.md",
+        ".agents/skills/command-long-task/SKILL.md",
+    ];
+
+    #[test]
+    fn task_outputs_go_when_no_source_directory_is_left() {
+        let mut s = test_session();
+        file(&mut s, "/proj/.ai/src/AGENTS.md", "# Agents\n");
+        file(&mut s, "/proj/.ai/src/rules/core.md", "# Core\n");
+        file(
+            &mut s,
+            "/proj/.ai/exuno.yaml",
+            "tools:\n  enabled: [claude, codex]\nbase_skills: false\n",
+        );
+        for rel in OLD_TASK_OUTPUTS {
+            file(&mut s, &format!("/proj/{rel}"), "old");
+        }
+        file(&mut s, "/proj/.claude/skills/mine/SKILL.md", "mine");
+        s.activate_manifest(OLD_TASK_OUTPUTS.map(String::from).into());
+
+        render(&mut s, &Env::default()).unwrap();
+
+        for rel in OLD_TASK_OUTPUTS {
+            assert!(!s.ws.exists(&format!("/proj/{rel}")), "{rel}");
+        }
+        assert_eq!(text_of(&s, "/proj/.claude/skills/mine/SKILL.md"), "mine");
+        assert!(s.log.lines().iter().any(|(_, line)| {
+            line.contains("Removed 1 earlier long-task output(s) at .claude/commands/long-task.md")
+        }));
+    }
+
+    #[test]
+    fn a_tool_sharing_the_skills_folder_does_not_take_the_task_skill_away() {
+        let config = "tools:\n  enabled: [antigravity, codex]\ntasks:\n  enabled: true\n";
+        let skill = "/proj/.agents/skills/long-task/SKILL.md";
+
+        let mut first = project();
+        file(&mut first, "/proj/.ai/exuno.yaml", config);
+        render(&mut first, &Env::default()).unwrap();
+        assert!(text_of(&first, skill).starts_with("---\nname: long-task\n"));
+
+        let mut later = project();
+        file(&mut later, "/proj/.ai/exuno.yaml", config);
+        file(&mut later, skill, "old");
+        later.activate_manifest([".agents/skills/long-task/SKILL.md".to_string()].into());
+        render(&mut later, &Env::default()).unwrap();
+        assert!(text_of(&later, skill).starts_with("---\nname: long-task\n"));
     }
 }

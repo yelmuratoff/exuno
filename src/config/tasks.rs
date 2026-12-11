@@ -3,6 +3,9 @@
 use crate::config::tool::Tool;
 use crate::config::yaml_subset;
 
+/// The name of the shipped skill and command, which `exuno task resume-context` prints.
+pub const NAME: &str = "long-task";
+
 /// Whether the project config turns long tasks on; only the literal `true` does.
 pub fn enabled(config: &str) -> bool {
     yaml_subset::value(config, "tasks.enabled") == "true"
@@ -182,5 +185,39 @@ mod tests {
         );
         assert!(codex["hooks"]["Stop"][0].get("matcher").is_none());
         assert!(codex.get("permissions").is_none());
+    }
+
+    const SKILL: &str = include_str!("../../lib/templates/tasks/src/skills/long-task/SKILL.md");
+    const COMMAND: &str = include_str!("../../lib/templates/tasks/src/commands/long-task.md");
+
+    #[test]
+    fn the_shipped_skill_and_command_fit_what_resume_context_prints() {
+        assert!(SKILL.starts_with(&format!("---\nname: {NAME}\n")));
+        let push = SKILL
+            .split_once("\n## 4. Push approval\n")
+            .expect("section 4")
+            .1;
+        let first = push
+            .lines()
+            .find(|line| line.starts_with("1. "))
+            .expect("step 1");
+        assert!(first.contains("whole-branch final review"), "{first}");
+        assert!(first.contains("final-review.md"), "{first}");
+        assert!(!SKILL.contains("$ARGUMENTS"));
+        assert!(COMMAND.contains("$ARGUMENTS"));
+        assert!(COMMAND.contains(&format!("`{NAME}` skill")));
+        assert!(!COMMAND.contains("disable-model-invocation"));
+        for text in [SKILL, COMMAND] {
+            assert!(text.contains("exuno task approve push --bundle <bundle path>"));
+            for banned in [
+                concat!("agent", "-task"),
+                "~/",
+                concat!("/usr", "/local"),
+                concat!("/Us", "ers/"),
+                "jq ",
+            ] {
+                assert!(!text.contains(banned), "{banned}");
+            }
+        }
     }
 }

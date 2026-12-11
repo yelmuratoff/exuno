@@ -200,6 +200,9 @@ fn a_tool_can_stay_out_of_tasks() {
     let (settings, hooks) = wired_files(&project);
     assert!(settings.contains("exuno task hook claude"));
     assert!(!hooks.contains("exuno task"));
+    assert!(project.exists(".claude/skills/long-task/SKILL.md"));
+    assert!(!project.exists(".agents/skills/long-task"));
+    assert!(!project.exists(".agents/skills/command-long-task"));
 }
 
 #[test]
@@ -260,4 +263,119 @@ fn a_config_home_takes_the_task_wiring_and_gives_it_back() {
     let (settings, hooks) = wired_files(&project);
     assert!(!settings.contains("exuno task"));
     assert!(!hooks.contains("exuno task"));
+}
+
+const LONG_TASK_OUTPUTS: [&str; 4] = [
+    ".claude/skills/long-task/SKILL.md",
+    ".claude/commands/long-task.md",
+    ".agents/skills/long-task/SKILL.md",
+    ".agents/skills/command-long-task/SKILL.md",
+];
+
+#[test]
+fn sync_ships_no_long_task_skill_or_command_unless_the_project_turns_tasks_on() {
+    for block in ["", "tasks:\n  enabled: false\n"] {
+        let project = project(&["claude", "codex"]);
+        project.append(".ai/exuno.yaml", block);
+        sync(&project);
+        for rel in LONG_TASK_OUTPUTS {
+            assert!(!project.exists(rel), "{block:?} {rel}");
+        }
+    }
+}
+
+#[test]
+fn sync_ships_the_long_task_skill_and_command_to_claude_and_codex_only() {
+    let project = project(&["claude", "codex", "cursor"]);
+    turn_tasks_on(&project);
+    sync(&project);
+    for rel in LONG_TASK_OUTPUTS {
+        assert!(project.exists(rel), "{rel}");
+    }
+    for rel in [LONG_TASK_OUTPUTS[0], LONG_TASK_OUTPUTS[2]] {
+        assert!(
+            project.read(rel).starts_with("---\nname: long-task\n"),
+            "{rel}"
+        );
+    }
+    for rel in [
+        ".cursor/skills/long-task",
+        ".cursor/commands/long-task.md",
+        ".ai/src/skills/long-task",
+        ".ai/src/commands/long-task.md",
+    ] {
+        assert!(!project.exists(rel), "{rel}");
+    }
+}
+
+#[test]
+fn turning_tasks_off_removes_the_skill_and_command() {
+    let project = project(&["claude", "codex"]);
+    project.write(
+        ".ai/src/commands/mine.md",
+        "---\ndescription: Mine\n---\nBody\n",
+    );
+    turn_tasks_on(&project);
+    sync(&project);
+    for rel in LONG_TASK_OUTPUTS {
+        assert!(project.exists(rel), "{rel}");
+    }
+    project.exuno().arg("check").assert().success();
+
+    turn_tasks_off(&project);
+    sync(&project);
+    for rel in LONG_TASK_OUTPUTS {
+        assert!(!project.exists(rel), "{rel}");
+    }
+    assert!(project.exists(".claude/commands/mine.md"));
+    assert!(project.exists(".agents/skills/command-mine/SKILL.md"));
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn turning_tasks_off_removes_the_command_even_without_a_commands_directory() {
+    let project = project(&["claude", "codex"]);
+    if project.exists(".ai/src/commands") {
+        std::fs::remove_dir_all(project.join(".ai/src/commands")).unwrap();
+    }
+    turn_tasks_on(&project);
+    sync(&project);
+    assert!(project.exists(".claude/commands/long-task.md"));
+    assert!(project.exists(".agents/skills/command-long-task/SKILL.md"));
+
+    turn_tasks_off(&project);
+    project
+        .exuno()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Would remove 1 earlier long-task output(s) at .claude/commands/long-task.md",
+        ));
+    assert!(project.exists(".claude/commands/long-task.md"));
+
+    sync(&project);
+    assert!(!project.exists(".claude/commands/long-task.md"));
+    assert!(!project.exists(".agents/skills/command-long-task/SKILL.md"));
+}
+
+#[test]
+fn a_projects_own_long_task_skill_and_command_win() {
+    let project = project(&["claude", "codex"]);
+    project.write(
+        ".ai/src/skills/long-task/SKILL.md",
+        "---\nname: long-task\ndescription: Our own long task\n---\n\nOurs.\n",
+    );
+    project.write(
+        ".ai/src/commands/long-task.md",
+        "---\ndescription: Our own long task\n---\nOurs.\n",
+    );
+    turn_tasks_on(&project);
+    sync(&project);
+    for rel in [LONG_TASK_OUTPUTS[0], LONG_TASK_OUTPUTS[2]] {
+        assert!(project.read(rel).contains("Our own long task"), "{rel}");
+    }
+    for rel in [LONG_TASK_OUTPUTS[1], LONG_TASK_OUTPUTS[3]] {
+        assert!(project.read(rel).contains("Ours."), "{rel}");
+    }
 }
