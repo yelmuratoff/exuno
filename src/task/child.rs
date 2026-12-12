@@ -39,7 +39,7 @@ pub fn run(
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID");
-    let bytes = exchange(cmd, prompt, Duration::from_secs(timeout), pid_path)?;
+    let bytes = exchange(cmd, prompt, Duration::from_secs(timeout), pid_path, cents)?;
     match host {
         "claude" => claude_reply(&bytes, cents),
         "codex" => codex_reply(&bytes),
@@ -128,6 +128,7 @@ fn exchange(
     prompt: &str,
     timeout: Duration,
     pid_path: &Path,
+    cents: u32,
 ) -> Result<Vec<u8>, Error> {
     #[cfg(unix)]
     {
@@ -141,7 +142,7 @@ fn exchange(
         .spawn()
         .map_err(|e| Error::task_internal(format!("could not start agent: {e}")))?;
     let result = write_beside(pid_path, child.id().to_string().as_bytes())
-        .and_then(|()| communicate(&mut child, prompt, timeout));
+        .and_then(|()| communicate(&mut child, prompt, timeout, cents));
     if result.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
         if !shell::end_tree(&mut child) {
             child.kill().map_err(Error::task_internal)?;
@@ -163,7 +164,12 @@ fn read_output(reader: impl Read) -> Result<Vec<u8>, Error> {
     Ok(output)
 }
 
-fn communicate(child: &mut Child, prompt: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
+fn communicate(
+    child: &mut Child,
+    prompt: &str,
+    timeout: Duration,
+    cents: u32,
+) -> Result<Vec<u8>, Error> {
     let start = Instant::now();
     let mut input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
@@ -186,9 +192,7 @@ fn communicate(child: &mut Child, prompt: &str, timeout: Duration) -> Result<Vec
     loop {
         if let Some(status) = child.try_wait().map_err(Error::task_internal)? {
             if !status.success() {
-                if serde_json::from_slice::<Value>(&bytes)
-                    .is_ok_and(|v| v["subtype"] == "error_max_budget_usd")
-                {
+                if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| over_budget(&v, cents)) {
                     return Err(Error::TaskBudgetExceeded);
                 }
                 return Err(Error::task_internal(format!("agent failed with {status}")));
@@ -227,19 +231,23 @@ fn reply(id: &str, text: &str, cents: u32) -> Result<Reply, Error> {
     })
 }
 
+fn over_budget(data: &Value, cap: u32) -> bool {
+    data["subtype"] == "error_max_budget_usd"
+        || data["total_cost_usd"]
+            .as_f64()
+            .is_some_and(|cost| cost > f64::from(cap) / 100.0)
+}
+
 fn claude_reply(bytes: &[u8], cap: u32) -> Result<Reply, Error> {
     let data: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::task_internal("invalid Claude result JSON"))?;
-    if data["subtype"] == "error_max_budget_usd" {
+    if over_budget(&data, cap) {
         return Err(Error::TaskBudgetExceeded);
     }
     let dollars = data["total_cost_usd"]
         .as_f64()
         .filter(|cost| *cost >= 0.0)
         .ok_or_else(|| Error::task_internal("missing or invalid Claude cost"))?;
-    if dollars > f64::from(cap) / 100.0 {
-        return Err(Error::TaskBudgetExceeded);
-    }
     if data["type"] != "result" || data["subtype"] != "success" || data["is_error"] != false {
         return Err(Error::task_internal("Claude did not complete successfully"));
     }
@@ -395,6 +403,7 @@ mod tests {
             &input,
             Duration::from_secs(5),
             &pid,
+            0,
         )
         .unwrap();
         assert!(
@@ -408,7 +417,7 @@ mod tests {
         let mut sleeper = Command::new("/bin/sleep");
         sleeper.arg("20");
         let now = Instant::now();
-        let err = exchange(sleeper, &input, Duration::from_millis(100), &pid).unwrap_err();
+        let err = exchange(sleeper, &input, Duration::from_millis(100), &pid, 0).unwrap_err();
         assert!(err.to_string().contains("timed out"));
         assert!(now.elapsed() < Duration::from_secs(7));
     }

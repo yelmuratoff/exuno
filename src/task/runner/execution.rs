@@ -271,6 +271,8 @@ impl Job {
     fn retry(&mut self) -> Result<(), Error> {
         let restarts = self.data["restarts"].as_u64().unwrap_or(MAX_RESTARTS);
         if restarts >= MAX_RESTARTS {
+            self.data["pending"] = json!(false);
+            self.save()?;
             return Err(Error::task_internal("child retry limit reached"));
         }
         self.data["restarts"] = json!(restarts + 1);

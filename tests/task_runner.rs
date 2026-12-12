@@ -124,6 +124,17 @@ exit 0"#);
 }
 
 #[test]
+fn failed_over_budget_result_stops_without_another_dispatch() {
+    let f = Fixture::new();
+    f.stub(r#"echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.21}'
+exit 1"#);
+    f.run().assert().failure();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 1);
+    assert_eq!(job["remaining"], 0);
+}
+
+#[test]
 fn failed_worker_cannot_pass_unattributed_files_to_a_retry() {
     let f = Fixture::new();
     f.stub("echo partial > user.txt; exit 1");
