@@ -6,7 +6,7 @@
 
 - **Supervised tasks**. The opt-in `long-task` skill now recommends supervised execution for large plans. Use `exuno task supervise` before submitting a plan to select the host and budget. After approval, `exuno task run` starts a builder and a separate reviewer for each step, checks the changes, records commits and requests a final branch review. Revising the plan reopens affected steps for review.
 - **Execution limits and recovery**. Claude runs reserve part of the approved budget before each call and charge the full reservation if the cost report is missing. Codex requires explicit approval for subscription use without a dollar cap. On macOS, `--launch-agent` enrolls approved work for recovery by an installed service that runs `exuno task recover`. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/0.52.0/docs/guide/tasks.md#supervised-execution).
-- **Push approval**. For supervised tasks, `exuno task approve push` records the reviewed commit, branch and origin. `exuno task publish` checks that target before pushing and confirms the remote commit before marking the task done.
+- **Push approval**. For supervised tasks, `exuno task approve push` records the reviewed commit, branch and origin. `exuno task publish` checks that target before pushing and confirms the remote commit before marking the task done. In Codex, the agent can record approval itself. Exuno cannot verify that you agreed in chat.
 
 ### Fixed
 
