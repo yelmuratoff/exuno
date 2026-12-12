@@ -1,6 +1,6 @@
 # Long tasks
 
-A long task is a planned change that takes an agent more than one context window: many steps, tests after each one, a commit per step, and a push at the end. `exuno task` keeps the state of such a task in a bundle, a folder under `.agent-work/` in your repository, so a new session picks the work up where the last one stopped. You approve two things, the plan and the push. The agent does the rest without asking.
+A long task is a planned change that takes an agent more than one context window: many steps, tests after each one, a commit per step, and a push at the end. `exuno task` keeps the state of such a task in a bundle, a folder under `.agent-work/` in your repository, so a new session picks the work up where the last one stopped. You approve the plan and the push. If the task enters `blocked`, check `exuno task status` for the reason. Increasing the budget or changing the plan requires another plan approval.
 
 The feature is off by default. Turned on, `exuno sync` gives Claude Code and Codex a skill, a command and three hooks that make the agent follow the workflow. The `exuno task` command itself works without them; see the [command reference](commands.md#task).
 
@@ -38,10 +38,10 @@ To turn the feature off, set `enabled: false` or delete the block, and run `exun
 
 In Claude Code type `/long-task` and say what you want done. In Codex, ask the agent to use the `long-task` skill. The agent then:
 
-1. Agrees the goal with you, creates a bundle with `exuno task init`, and writes `spec.md` and `plan.md` in it, one `### Task <number>: <title>` heading per step.
+1. Creates a bundle with `exuno task init`, selects the [execution host, budget and recovery settings](#supervised-execution), and writes `spec.md` and `plan.md` with one `### Task <number>: <title>` heading per step.
 2. Shows you the plan and waits. This is the first approval.
-3. Works through the tasks on a branch other than `main` or `master`. For each one it builds the change, runs the verify command you agreed on, reviews the diff, and records a Git checkpoint. Where the host has subagents, one subagent builds each task and another reviews it. The agent keeps `handoff.md` in the bundle up to date for the next session.
-4. Reviews the whole branch, runs the verify command once more, and tells you the branch and the commits. Then it needs the second approval, for the push.
+3. Starts `exuno task run` on a clean feature branch. The runner assigns a builder and a separate reviewer to each task, runs the agreed checks and commits each completed step.
+4. Checks the final branch review, verification results and commits, then requests your approval to push.
 
 How you give the second approval depends on the host:
 
