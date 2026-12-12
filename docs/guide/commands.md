@@ -31,7 +31,7 @@ Every command prints its own options and examples with `exuno <command> --help`.
 | `doctor` | | Check the setup; report drift, config warnings, cross-project notes, and how many `memory check` findings this project's agent memory holds |
 | `skills list\|show\|check\|catalog` | | Inspect the project's skills and their `SKILL.md` metadata, or a skill catalog (`--profile <name>`, `--include`, `--exclude`) |
 | `memory list\|check\|review\|promote\|adopt` | | Read and check the notes coding agents keep for themselves across tools and config homes, print a review brief for an agent, turn a note into a rule, or copy project notes into the [project store](configuration.md#project-memory) (`--all`, `--stale-days <n>`, `--json`, `--rule <name>`, `--dry-run`) |
-| `task <cmd>` | | Carry a planned agent task across context resets: `init`, `status`, `submit-plan`, `approve plan\|push`, `next`, `verify`, `done`, `checkpoint`, `block`, `resume`, `abandon`, `resume-context`, `hook claude\|codex` (`--bundle`, `--cwd`, `--json`) |
+| `task <cmd>` | | Carry a planned agent task across context resets: `init`, `status`, `supervise`, `run`, `recover`, `publish`, `submit-plan`, `approve plan\|push`, `next`, `verify`, `done`, `checkpoint`, `block`, `resume`, `abandon`, `resume-context`, `hook claude\|codex` (`--bundle`, `--cwd`, `--json`) |
 | `mcp list\|show\|validate\|render\|use` | | Read a local MCP catalog and prepare a per-tool source, without running any server |
 | `generate [context]` | `gen` | Print a prompt that drafts `.ai/src/` for your project |
 | `setup-hooks` | | Install the git hooks the project's `outputs:` mode needs (`--pre-commit` in `local` mode) |
@@ -174,12 +174,12 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 
 ## `task`
 
-`exuno task` carries a planned change across context resets. It keeps the state in a bundle, `.agent-work/<bundle>/` in the repository, and moves the task through its phases only by these commands: `planning`, `awaiting_plan_approval`, `executing`, `awaiting_push_approval` and `done`, with `blocked` and `abandoned` beside them. An agent runs the commands; you approve the plan and the push. [Long tasks](tasks.md) describes the workflow and the opt-in that ships the skill, the command and the hooks.
+`exuno task` carries a planned change across context resets. It keeps the state in a bundle, `.agent-work/<bundle>/` in the repository, and moves the task through its phases only by these commands: `planning`, `awaiting_plan_approval`, `executing`, `finalizing` (supervised tasks only), `awaiting_push_approval` and `done`, with `blocked` and `abandoned` beside them. An agent runs the commands; you approve the plan and the push. [Long tasks](tasks.md) describes the workflow and the opt-in that ships the skill, the command and the hooks.
 
 | Command | What it does |
 | --- | --- |
 | `task init --slug <slug> --verify <command>` | Creates a bundle with a starter `spec.md` and `plan.md`, and prints its path. The slug is lowercase letters, digits and single hyphens |
-| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent]` | Enables independent worker and review processes during planning. Requires a CLI that supports schema 2 |
+| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent]` | Selects a host and budget before plan submission. While blocked for lack of funds, raise the total and request plan approval again |
 | `task run --bundle <dir>` | Runs the approved plan on a clean feature branch. Uses the host and total budget set before plan approval. See [supervised execution](tasks.md#supervised-execution) |
 | `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |

@@ -52,6 +52,8 @@ src/task/                      → the task lifecycle behind `exuno task`; `src/
   state.rs / phase.rs / plan.rs / clock.rs         `state.json` and its phases, the `Task` headings of `plan.md`, UTC stamps.
   bundle.rs / lifecycle.rs                         the bundle directory and its locked, versioned commit; the phase commands and the session claim.
   fingerprint.rs / verify.rs / checkpoint.rs       the working-tree digest, `verify` and `done`, the per-task commit.
+  supervised.rs / runner.rs / runner/ / child.rs  supervised execution, child processes, reviews, budgets and recovery.
+  publication.rs                                   push approval, publication and remote verification.
   shell.rs                                         the one platform boundary: the verify shell and the end of its process tree.
   resume.rs / transcript.rs / hook.rs              the resume context, the context size a transcript last recorded, host hook text and decisions.
   host.rs / push.rs                                a host's hook payload from stdin and the response JSON that host expects; `git push` in a command line and the directory it runs in.
