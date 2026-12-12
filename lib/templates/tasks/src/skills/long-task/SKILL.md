@@ -1,63 +1,56 @@
 ---
 name: long-task
-description: Carry a planned multi-step change to done across context resets with exuno task, with the user approving only the plan and the push. Use when the user asks for a long task by name, runs /long-task, or asks to continue a task from its .agent-work bundle, and on your own judgement when a plan is too large to finish in one session.
+description: Large implementation plans, unattended execution and recovery across context resets with exuno task. Use by default when the work may span sessions, for "доведи до конца сам", a large approved migration, /long-task or resuming an .agent-work task bundle. Skip planning-only requests, standalone fixes and explicit inline execution.
 ---
 
 # Long task
 
-A long task is a planned change too large to finish before the context is reset. `exuno task` keeps its state in a bundle, a folder under `.agent-work/` in the repository, so a new session can pick the work up where the last one stopped. The user approves two things: the plan and the push. Everything between them you do without asking.
+Run a large change through a supervised bundle. The user approves the plan and later the push. If you are a worker or reviewer assigned a single step by the runner, do only the assigned work and return your report. Leave orchestration to the parent.
 
-Start this workflow when the user asks for it: by name, through `/long-task`, or by asking to continue a task from its bundle. You may also start it on your own judgement, for a plan you think is too large to finish in one session. When you start without being asked, tell the user in one line that you are starting a long task and why, then go on. The plan still waits for the user's approval.
-
-Run `exuno task status` first.
-
-- If it fails with `Unknown command: task`, the installed `exuno` is too old. Tell the user to update it, and stop.
-- If it prints `no active bundles`, the repository has no task yet. That is fine for a new task.
-
-Then pick the entry point:
-
-- **A new task.** Go to section 1.
-- **A plan the user already approved in this conversation.** Create the bundle as in section 1, step 2, write the agreed text into `spec.md` and `plan.md`, run `exuno task submit-plan` and `exuno task approve plan`, and switch to a work branch if you are on `main` or `master`. Then go to section 3. Ask for approval again only if the plan changed after the user approved it.
-- **A bundle that already exists.** Go to "After a context reset".
-
-`exuno task init` prints the path of the bundle. Pass it as `--bundle <bundle path>` on every later call, so a second bundle in the same repository is never picked by mistake. `exuno task resume-context` repeats the path on its `Task bundle:` line.
+Start with `exuno task status`. For an existing task follow **Recovery** below. For a new task check that `exuno task --help` lists `supervise` and `run`. If either is missing, report that this installation needs an update. Keep the approved work intact. Never silently substitute manual execution.
 
 ## 1. Plan inside a bundle
 
-1. Agree with the user on what the change must do and how to tell that it is done. Ask now what you need to know. After the plan is approved you work without asking.
-2. Create the bundle:
-
-   ```
-   exuno task init --slug <lowercase-words-with-hyphens> --verify "<the project's test and lint command>"
-   ```
-
-   The verify command must run without prompts. `exuno task verify` stops it after 1200 seconds unless you pass `--timeout <seconds>`. On Windows it must be one line.
-3. Fill in `spec.md` in the bundle. Keep the `## Goal` heading and put the goal under it in one or two sentences: `exuno task resume-context` prints that text after a reset. Below it, list what must be true when the work is done.
-4. Write `plan.md` in the bundle with one heading per task, in the order you will do them:
-
-   ```
-   ### Task 1: <title>
-   ### Task 2: <title>
-   ```
-
-   Use plain numbers as task ids. Under each heading say which files change, what to test, and how to check the result. Each task must leave the verify command passing, because each one ends in its own commit.
-5. Run `exuno task submit-plan`. It reads the task headings from `plan.md` and moves the bundle to `awaiting_plan_approval`.
+1. Confirm the goal and acceptance tests. Work in a trusted, clean checkout with a commit. Isolate unrelated edits in a separate worktree. The runner commits all task changes outside its ignored bundle.
+2. Run `exuno task init --slug <slug> --verify "<project checks>"`. Choose noninteractive checks that finish within 1200 seconds. Pass the exact directory printed by `init` as `--bundle <bundle path>` on every later call.
+3. Run `exuno task supervise --bundle <bundle path>` while still in planning. Only the CLI writes `state.json` and `journal.jsonl`.
+4. Put the goal under `## Goal` in `spec.md` and describe the acceptance criteria. Prepare `plan.md` with `### Task 1: <title>`, `### Task 2: <title>` and so on. Each task needs its own files, checks and a passing project gate. Choose commit-ready titles.
+5. Run `exuno task submit-plan --bundle <bundle path>`.
 
 ## 2. Plan approval
 
-1. Show the user the goal, the list of tasks, and the verify command. Say that every task ends in its own commit and that nothing is pushed without a second approval.
-2. Wait for the answer. Run `exuno task approve plan` only after the user says yes.
-3. If the user wants changes, edit `plan.md` and show it again. `approve plan` reads the file as it is at that moment, so you do not submit it a second time.
-4. If the current branch is `main` or `master`, switch to a work branch before the first task. `exuno task checkpoint` refuses to commit on those two.
+Present one plan for approval. Include the goal, tasks, verification command, feature branch, one local commit per task, independent reviews, execution host, total budget and recovery policy. Include the separate push approval. Choose the supported host that fits the user's spending limits. A Claude run needs a positive dollar cap. A Codex run needs explicit permission to use a subscription without a dollar cap. Include automatic recovery with `--launch-agent` on macOS when the user has authorized it and the recovery service is installed.
 
-## 3. Execution loop
+Use prior approval when it covers the same plan and its costs. Ask only about missing authority or a changed plan. After approval, run `exuno task approve plan --bundle <bundle path>` and switch to the agreed feature branch before execution.
 
-From here until every task is done, keep working without asking the user. When the hooks are in place, the Stop hook holds the turn open while the bundle is `executing`, and lets it end at plan approval, at push approval, and when the bundle is `blocked`.
+## 3. Supervised execution
 
-Who builds and who reviews depends on the host:
+Start the runner immediately after plan approval. Use the approved host and append `--launch-agent` for approved macOS recovery. This flag enrolls this bundle with the installed service.
 
-- **The host has subagents.** Use them. One fresh subagent builds each task, and another fresh subagent reviews it, never the one that built it. You run every `exuno task` command yourself, and you decide what gets fixed.
-- **The host has no subagents, or they are turned off.** Build and review each task yourself.
+- Claude Code: `exuno task run --bundle <bundle path> --host claude --budget-cents <approved total cents>`
+- Codex: `exuno task run --bundle <bundle path> --host codex --budget-cents 0`. Zero means there is no dollar cap.
+
+The runner dispatches a fresh builder and an independent reviewer per task. It owns verification, fixes, checkpoints and the final branch review. During `executing` and `finalizing`, monitor the active process and read the journal if it reports an error. Never fill in review evidence, make commits for the runner, or take over a task because it looks small. Continue until the runner reports a waiting phase. Check the phase even when the last child exited successfully.
+
+## 4. Push approval
+
+1. Confirm the whole-branch final review in `final-review.md`, the passing verification and the checkpoints. For an older schema 1 bundle complete the legacy steps below first. Only proceed from `awaiting_push_approval`.
+2. Inspect the branch, commits, diff and clean working tree. Show the user the exact revision and verification result. Respect an explicit instruction to leave the work local.
+3. In Claude Code with the shipped ask rules, run `exuno task approve push --bundle <bundle path>` exactly as written. The permission prompt supplies the approval. Otherwise ask for push approval and wait for a yes before running that command. A refusal leaves the bundle waiting. Never retry by another spelling or ask twice.
+4. Push only the approved revision after the command succeeds. If the branch or checked content changes, stop and recheck it before seeking fresh approval. Report the pushed branch and commit.
+
+## Recovery
+
+- Use the exact bundle for this session. Ignore a hook pointer to unrelated work. If the identity is unclear, inspect `exuno task status`, the goals and branch before choosing. Never guess from recency.
+- Run `exuno task resume-context --bundle <bundle path>`. Read the phase, `Next:`, spec, plan and available reports. Respect the user's existing constraints. Leave terminal bundles alone.
+- For an active supervised run, reconnect to the process if possible. If it has stopped and the runner already started once, run `exuno task run --bundle <bundle path>` with its existing allowance. A busy lock means another controller may be working. Never start a second writer or reset the budget. If the first launch has yet to happen, follow section 3.
+- For `blocked`, read the reason. Resolve recoverable issues yourself. If only the user can help, ask. Run `exuno task resume --bundle <bundle path>` only after resolving the blocker. Never expand spending limits without approval.
+- A changed plan requires approval of the revision before continuing. An explicit cancellation permits `exuno task abandon --bundle <bundle path> --reason "<user's request>"`. Never abandon to clear a push gate.
+- For `awaiting_push_approval`, follow section 4. A plan change or a block never approves a push.
+
+## Legacy bundles only
+
+Use these steps only for a pre-existing `schema_version: 1` bundle. Use its original workflow and pass the exact bundle on each call. If the task is still planning, skip `supervise`, submit the plan and wait for approval before execution. Read `handoff.md` and `progress.md` when present. Follow `Next:` to checkpoint an already finished task before taking another one. Skip completed tasks.
 
 One round per task:
 
@@ -76,76 +69,10 @@ One round per task:
    Name files or folders, not the repository root. Nothing under `.agent-work/` is ever committed.
 8. Update `handoff.md` in the bundle: the next step first, then the current state, what was tried and failed, open questions, and how to verify. A new session is shown up to its first 40 lines. Git ignores the bundle, so this edit does not undo a passing verify.
 
-Then start the next round. The last `exuno task done` moves the bundle to `awaiting_push_approval`. Checkpoint that task as usual, then go to section 4.
-
-## 4. Push approval
-
-The bundle is now in `awaiting_push_approval`. `exuno task resume-context` names these steps on its `Next:` line too.
+After the last task reaches `awaiting_push_approval`, finish these steps before section 4.
 
 1. Run the whole-branch final review: read everything the task changed on this branch against `spec.md` and `plan.md`, through one fresh reviewer subagent when the host has subagents and yourself when it has none, save the verdict and the findings to `final-review.md` in the bundle as soon as the review ends, then fix the findings.
 2. Run the verify command yourself. `exuno task verify` exits 3 in this phase. `exuno task resume-context` prints the command, and `state.json` in the bundle holds it as `verify_command`. Read that file, never write it.
 3. If the fixes changed files, commit them with `exuno task checkpoint --task <id of the last task> --message "<subject>" --paths <the changed paths>`.
-4. Check that `git status --short` lists nothing you still mean to commit.
-5. Tell the user the branch, the commits, and the passing verify run.
-6. Get the user's approval. How depends on the host:
-   - **Claude Code, when `permissions.ask` in the project's or the user's `.claude/settings.json` lists `exuno task approve push`.** Those rules come with `tasks.enabled`. Do not ask in the conversation. Run `exuno task approve push --bundle <bundle path>` through the shell tool. Claude Code asks the user to allow the command, and the answer to that prompt is the approval. Write the command exactly so, starting with the words `exuno task approve push`: no path in front of `exuno`, no variable, no wrapper. The rule reads the command as text and does not see another spelling.
-   - **Codex, any other host, and Claude Code without those rules.** Ask the user in the conversation whether to push, and wait. Run `exuno task approve push --bundle <bundle path>` only after a yes.
-7. If the command was refused, or the user said no, stop here. Do not run it again, in another spelling or by any other route. Leave the bundle in `awaiting_push_approval`, tell the user that the task waits for the push approval and that they can run `exuno task approve push` themselves, and do what they ask instead.
-8. After the approval, push the branch and report what was pushed. The bundle stays under `.agent-work/`, which git ignores.
 
-Run `exuno task abandon --reason "<why>"` only when the user says to drop the task.
-
-## After a context reset
-
-A session that starts, resumes, or has its context compacted gets a note from the SessionStart hook: the state of the task, or one line that names the active task.
-
-1. Run `exuno task resume-context`. It prints the bundle path, the goal, the phase, the current task, the last verify run, up to the first 40 lines of `handoff.md`, and a `Next:` line.
-2. Read `spec.md`, `plan.md` and `handoff.md` in the bundle.
-3. Do what the `Next:` line says, and carry on from the matching section above.
-
-The note after a compaction opens with "If this session was working on the task below". If this session was doing something else, leave the task alone.
-
-## Blocked on the user
-
-When only the user can unblock the work (a missing secret, a decision the plan did not settle, access you do not have):
-
-1. Run `exuno task block --reason "<what you need>"`. Do this before you ask, so the Stop hook lets the turn end.
-2. Ask the user.
-3. After the answer, run `exuno task resume` and carry on.
-
-Do not block for something you can find out yourself.
-
-## Changing the plan
-
-`plan.md` is approved as a whole. If it changes after approval, the next command exits 3 with `plan.md changed since approval; ask the user to approve it again`, and the bundle is back in `awaiting_plan_approval`. Show the user what changed and why, once, and run `exuno task approve plan` after a yes. Tasks that are done stay done. If no task is left afterwards, the bundle goes straight to `awaiting_push_approval`.
-
-## Exit codes
-
-| Code | Meaning | What to do |
-| --- | --- | --- |
-| 1 | Internal error, or `state.json` cannot be read | Stop and show the user the message. Do not repair `state.json` by hand. |
-| 2 | Usage error | Fix the command line. `exuno task --help` lists every command. |
-| 3 | The command does not fit the phase | Run `exuno task resume-context` and follow its `Next:` line. If `checkpoint` refused `main`, `master` or a detached HEAD, switch to a work branch and run it again. |
-| 4 | The lock is busy, or the state changed under the command | Another `exuno task` call was running. Run the command again. |
-| 5 | Proof missing | `done` found no passing verify for the working tree as it is, or `verify` saw the tree change while it ran. Run `exuno task verify` again, then `done`. |
-| 6 | No bundle found | Pass `--bundle <bundle path>`, or start a task with section 1. |
-
-`exuno task verify` exits with the verify command's own code, and with 124 when the command ran longer than the timeout. For a slow suite pass `--timeout <seconds>`.
-
-## When the hooks are not in place
-
-The three hooks come with `tasks.enabled: true` in `exuno.yaml` and an `exuno sync`, for Claude Code and Codex. Codex runs them only after the user has reviewed and trusted them with `/hooks`, and until then it skips them without an error. On another host, before that sync, or before that trust, the workflow still works, with these differences:
-
-- Nothing brings the task back after a reset. Run `exuno task resume-context` at the start of every session.
-- Nothing asks for a handoff note when the context fills up. Update `handoff.md` after every `done`.
-- Nothing holds the turn open. Before you end a turn, run `exuno task status`. If the phase is `executing`, keep going.
-- Nothing checks a push. Do not run `git push` before `exuno task approve push`.
-- Nothing asks the user about `exuno task approve push`. Ask in the conversation and wait for a yes before you run it, as section 4, step 6 says for a host without the ask rules.
-
-## Gotchas
-
-- Only `exuno task` writes `state.json` and `journal.jsonl`. Read them if you need to. Never edit them.
-- A commit made outside `checkpoint`, by a subagent or by habit, leaves `checkpoint` with nothing to commit: it records the current commit and makes none of its own. If that happened, run `git reset --soft <the commit you noted in step 2>`. The changes come back as uncommitted and `checkpoint` can commit them. If `exuno task done` then reports that proof is missing, run `exuno task verify` again.
-- While a task is executing, waits for push approval, or waits for a changed plan to be approved again, the PreToolUse hook answers a `git push`: Claude Code asks the user, Codex refuses the command. `git -C <repository> push` counts too, and so does a task blocked in one of those phases: neither `block` nor a plan change approves a push. Do not try the push again in another form. Finish section 4 instead.
-- On Codex the hook also refuses a command that only mentions a push, such as `echo "git push"` or a commit message with those words. Reword the command.
-- When the context is nearly full, the Stop hook asks you to update `handoff.md`. Do it and carry on. It does not end the task.
+If only the user can unblock a legacy task, run `exuno task block --bundle <bundle path> --reason "<need>"` before asking. Resume after their answer.

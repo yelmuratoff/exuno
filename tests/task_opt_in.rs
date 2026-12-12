@@ -242,16 +242,19 @@ fn a_config_home_takes_the_task_wiring_and_gives_it_back() {
     run(&["sync"]).success();
     let settings = json(&project, ".claude/settings.json");
     let hooks = json(&project, ".codex/hooks.json");
+    let command = |host| {
+        if cfg!(target_os = "macos") {
+            format!(r#"PATH="${{HOME:?}}/.local/bin${{PATH:+:$PATH}}" exuno task hook {host}"#)
+        } else {
+            format!("exuno task hook {host}")
+        }
+    };
     for event in ["PreToolUse", "SessionStart", "Stop"] {
         assert!(
-            hook_commands(&settings, event).contains(&"exuno task hook claude".to_string()),
+            hook_commands(&settings, event).contains(&command("claude")),
             "{event}"
         );
-        assert_eq!(
-            hook_commands(&hooks, event),
-            ["exuno task hook codex"],
-            "{event}"
-        );
+        assert_eq!(hook_commands(&hooks, event), [command("codex")], "{event}");
     }
     let wired = wired_files(&project);
     run(&["check"]).success();
@@ -263,6 +266,60 @@ fn a_config_home_takes_the_task_wiring_and_gives_it_back() {
     let (settings, hooks) = wired_files(&project);
     assert!(!settings.contains("exuno task"));
     assert!(!hooks.contains("exuno task"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn adopt_keeps_home_task_hooks_out_of_the_source_after_opt_out() {
+    let project = project(&["codex"]);
+    turn_tasks_on(&project);
+    let home = project.path();
+    project
+        .exuno()
+        .env("HOME", home)
+        .arg("sync")
+        .assert()
+        .success();
+    turn_tasks_off(&project);
+    project.append(".codex/hooks.json", "\n");
+    project
+        .exuno()
+        .env("HOME", home)
+        .args(["adopt", "--yes", ".codex/hooks.json"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("still carries the task hooks"));
+    assert!(!project.exists(".ai/src/tools/codex/hooks.json"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_dock_launch_finds_the_home_install_without_a_shell_profile() {
+    let project = project(&["claude", "codex"]);
+    turn_tasks_on(&project);
+    let home = project.path();
+    project
+        .exuno()
+        .env("HOME", home)
+        .arg("sync")
+        .assert()
+        .success();
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_exuno"), home.join(".local/bin/exuno")).unwrap();
+    for file in [".claude/settings.json", ".codex/hooks.json"] {
+        let hooks = json(&project, file);
+        let command = hook_commands(&hooks, "SessionStart").pop().unwrap();
+        assert_cmd::Command::new("/bin/sh")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .current_dir(home)
+            .args(["-c", &command])
+            .write_stdin("{}")
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("exuno task hook:"));
+    }
 }
 
 const LONG_TASK_OUTPUTS: [&str; 4] = [

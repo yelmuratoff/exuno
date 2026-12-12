@@ -672,6 +672,9 @@ fn wire_tasks(s: &mut Session, dest: &str, text: &str, fragment: &str) -> Result
         );
         return Err(Stop(1));
     }
+    let home_fragment = (cfg!(target_os = "macos") && s.paths.root_is_home())
+        .then(|| tasks::home_fragment(fragment));
+    let fragment = home_fragment.as_deref().unwrap_or(fragment);
     json_keys::with_fragment(text, fragment).map_err(|reason| {
         s.log
             .error(&format!("Cannot wire task hooks into {shown}: {reason}"));

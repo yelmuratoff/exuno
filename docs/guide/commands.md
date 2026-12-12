@@ -179,6 +179,9 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | Command | What it does |
 | --- | --- |
 | `task init --slug <slug> --verify <command>` | Creates a bundle with a starter `spec.md` and `plan.md`, and prints its path. The slug is lowercase letters, digits and single hyphens |
+| `task supervise --bundle <dir>` | Enables independent worker and review processes during planning. Requires a CLI that supports schema 2 |
+| `task run --bundle <dir> [--host claude\|codex --budget-cents <n>] [--launch-agent]` | Runs the approved plan on a clean feature branch. Specify the host and total budget on the first run. See [supervised execution](tasks.md#supervised-execution) |
+| `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |
 | `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |

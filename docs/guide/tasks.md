@@ -52,15 +52,27 @@ After a new session, a resume or a compaction, the agent is given the state of t
 
 The agent may also start a long task on its own, when it judges a plan too large to finish in one session. It tells you so in one line, and the plan still waits for your approval.
 
+## Supervised execution
+
+Start in a trusted repository with a clean feature branch and at least one commit. Use a separate working tree for unrelated edits. The runner commits all changes made during a task outside the ignored bundle directory. The verification command and Git hooks execute with your account's permissions. Review them before approving the plan.
+
+Use the directory printed by `exuno task init` as `DIR`. Run `exuno task supervise --bundle DIR` before submitting the plan. This selects schema 2 for this bundle. Older bundles retain their original workflow. Include the host, budget and recovery choice in the plan approval.
+
+After approval, `exuno task run --bundle DIR --host claude --budget-cents 500` starts a run with a total allowance of five US dollars. Each call reserves its share before launch. A missing cost report consumes that reservation. Codex requires `--host codex --budget-cents 0` and explicit permission to use a subscription without a dollar limit. Zero does not mean free. Both hosts have a limit of 100 calls per bundle, three restarts after failed calls, five fixes per task and 20 minutes per child.
+
+Each task has a builder and a separate reviewer. The runner verifies the working tree and checks the review before recording completion. In `finalizing` another reviewer checks the entire branch. The runner stops at `awaiting_push_approval` and never pushes. A change to the checked files invalidates approval. Inspect `journal.jsonl`, the attempt reports and `final-review.md` inside the bundle.
+
+On macOS, adding `--launch-agent` registers this job in `~/.exuno/task-runs`. A user LaunchAgent must invoke `exuno task recover` periodically. Registration alone does not install a service. Recovery only considers enrolled, approved, active jobs. It skips a busy working tree and waits for a surviving child to exit. If a run stops for user input, inspect the reason before running `exuno task resume --bundle DIR`. To restart a foreground run, use `exuno task run --bundle DIR` with its existing budget. Keep the registry private. It contains paths, verification commands, approval fingerprints, session IDs and remaining allowances.
+
 ## What the hooks do
 
-All three run one fixed command, `exuno task hook claude` or `exuno task hook codex`. It reads the hook's input, answers for that host, and exits 0 whatever it finds.
+All three run `exuno task hook claude` or `exuno task hook codex`. On macOS, a home-folder sync puts `$HOME/.local/bin` first on the hook's search path so apps launched from the Dock can find a user installation. Project hooks inherit the host's search path. The command reads the hook's input, answers for that host, and exits 0 whatever it finds.
 
 | Hook | When it runs | What it does |
 | --- | --- | --- |
 | SessionStart | A session starts, resumes, is cleared, is compacted, or is forked | Hands the agent the state of the active task, or one line that names it |
 | PreToolUse | Before a shell command (`Bash` and `PowerShell` on Claude Code, `Bash` on Codex) | Looks for a `git push`. While a task is executing, waits for push approval, or waits for you to approve a changed plan, Claude Code asks you and Codex refuses the command. A task blocked in one of those phases keeps the check until it is resumed and finished, or abandoned |
-| Stop | The agent is about to end its turn | Keeps the session that runs a task going while the task is executing. It lets the turn end at the two approvals and when the task is blocked on you. Near the end of the context it asks the agent to update `handoff.md` first |
+| Stop | The agent is about to end its turn | Holds the owning session during execution and finalization for up to three stops without a state change. It releases at either approval and while blocked. Supervised children return directly to the runner |
 
 With no bundle in the repository, the hooks say nothing and change nothing.
 
