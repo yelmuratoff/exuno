@@ -227,6 +227,7 @@ mod tests {
             assert!(text.contains("--host codex --budget-cents 0"));
             assert!(text.contains("--launch-agent"));
             assert!(text.contains("exuno task approve push --bundle <bundle path>"));
+            assert!(text.contains("exuno task publish --bundle <bundle path>"));
             for banned in [
                 concat!("agent", "-task"),
                 "~/",

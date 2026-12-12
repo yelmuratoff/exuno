@@ -14,12 +14,14 @@ use crate::Error;
 
 use crate::engine::staging::write_beside;
 
+mod enrollment;
+pub use enrollment::approve;
 mod execution;
 #[path = "runner/checkpoint.rs"]
 mod recovery;
 
 const MAX_RESTARTS: u64 = 3;
-const MAX_CALLS: u64 = 100;
+pub(super) const MAX_CALLS: u64 = 100;
 const TIMEOUT: u64 = 1200;
 
 fn registry(home: Option<String>) -> Result<PathBuf, Error> {
@@ -49,7 +51,25 @@ fn read(path: &Path) -> Result<Record, Error> {
     serde_json::from_slice(&bytes).map_err(Error::task_internal)
 }
 
-fn changes(repo: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(super) fn require_clean_index(repo: &Path) -> Result<(), Error> {
+    let result = git(
+        repo,
+        &["diff", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--"],
+        None,
+    )?;
+    if !result.status.success() {
+        return Err(Error::TaskUsage(
+            "the Git index must match HEAD before supervised changes".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn changes(repo: &Path) -> Result<Vec<PathBuf>, Error> {
+    changes_from(repo, "HEAD")
+}
+
+fn changes_from(repo: &Path, base: &str) -> Result<Vec<PathBuf>, Error> {
     let mut paths = Vec::new();
     for args in [
         &[
@@ -57,7 +77,7 @@ fn changes(repo: &Path) -> Result<Vec<PathBuf>, Error> {
             "--name-only",
             "--no-renames",
             "-z",
-            "HEAD",
+            base,
             "--",
             ".",
             ":(exclude).agent-work",
@@ -103,6 +123,7 @@ fn outcome(message: String) -> Output {
 }
 
 pub struct Options {
+    pub sessions: Vec<String>,
     pub host: Option<String>,
     pub cents: Option<u32>,
     pub launch: bool,
@@ -127,6 +148,7 @@ enum Stage {
 #[derive(Serialize, Deserialize, Debug)]
 struct Record {
     approved: Contract,
+    renewal: Option<String>,
     recover: bool,
     host: String,
     binary: PathBuf,
@@ -164,6 +186,34 @@ struct Job {
     _lock: File,
 }
 
+fn check_lease(lease: &Path, root: &Path, dir: &Path) -> Result<(), Error> {
+    if lease.try_exists().map_err(Error::task_internal)? {
+        let owner = fs::read_to_string(lease).map_err(Error::task_internal)?;
+        if !owner.is_empty() && owner != identity(dir) {
+            let other = root.join(&owner).with_extension("json");
+            if owner.len() != 64 || !owner.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Error::task_internal("invalid checkout lease"));
+            }
+            let previous = read(&other)?;
+            if previous.pending {
+                execution::ensure_exited(&other.with_extension("pid"))?;
+            }
+            if previous.approved.bundle.is_dir()
+                && !Bundle::at(previous.approved.bundle.clone())
+                    .load()?
+                    .phase
+                    .is_terminal()
+            {
+                return Err(Error::TaskLockBusy {
+                    path: previous.approved.bundle.display().to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
 impl Job {
     fn open(
         repo: &Path,
@@ -188,29 +238,7 @@ impl Job {
         let guard = lock(&root.join(identity(&repo)).with_extension("lock"))?;
         let file = root.join(identity(&dir)).with_extension("json");
         let lease = root.join(identity(&repo)).with_extension("owner");
-        if lease.try_exists().map_err(Error::task_internal)? {
-            let owner = fs::read_to_string(&lease).map_err(Error::task_internal)?;
-            if !owner.is_empty() && owner != identity(&dir) {
-                let other = root.join(&owner).with_extension("json");
-                if owner.len() != 64 || !owner.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(Error::task_internal("invalid checkout lease"));
-                }
-                let previous = read(&other)?;
-                if previous.pending {
-                    execution::ensure_exited(&other.with_extension("pid"))?;
-                }
-                if previous.approved.bundle.is_dir()
-                    && !Bundle::at(previous.approved.bundle.clone())
-                        .load()?
-                        .phase
-                        .is_terminal()
-                {
-                    return Err(Error::TaskLockBusy {
-                        path: previous.approved.bundle.display().to_string(),
-                    });
-                }
-            }
-        }
+        check_lease(&lease, root, &dir)?;
         let bundle = Bundle::at(dir);
         let state = active(&bundle)?;
         let terms = state
@@ -229,46 +257,8 @@ impl Job {
         let approved = contract(&repo, &bundle, &state)?;
         let data = if file.try_exists().map_err(Error::task_internal)? {
             let mut data = read(&file)?;
-            if data.approved.repo != repo
-                || data.approved.bundle != bundle.dir()
-                || data.approved.id != approved.id
-                || data.approved.branch != approved.branch
-                || data.host != terms.host
-                || data.remaining > data.budget
-                || data.budget > terms.budget
-                || data.recover && !terms.launch
-            {
-                return Err(Error::TaskIllegalTransition(
-                    "runner registration conflicts with approval".into(),
-                ));
-            }
-            if data.approved.plan != approved.plan {
-                let mut old = state.clone();
-                old.execution
-                    .as_mut()
-                    .ok_or_else(|| Error::task_internal("missing execution terms"))?
-                    .budget = data.budget;
-                let plan = fs::read_to_string(bundle.dir().join("plan.md"))
-                    .map_err(Error::task_internal)?;
-                let revised =
-                    lifecycle::supervised_hash(&bundle, &old, &plan)? != data.approved.plan;
-                if start.is_none() || (revised && data.committing.is_some()) {
-                    return Err(Error::TaskIllegalTransition(
-                        "reapproved task needs an explicit run with no unfinished checkpoint"
-                            .into(),
-                    ));
-                }
-                let increase = terms.budget - data.budget;
-                data.remaining += increase.saturating_sub(data.debt);
-                data.debt = data.debt.saturating_sub(increase);
-                data.budget = terms.budget;
-                data.approved = approved;
-                if revised {
-                    data.task = None;
-                    data.feedback = None;
-                }
-                data.recover = terms.launch;
-            }
+            data.reconcile(&bundle, &state, approved, start.is_some())?;
+            data.renewal = None;
             data
         } else {
             let (_, path) =
@@ -321,7 +311,11 @@ impl Job {
             bundle: Some(&dir),
             warn,
         };
-        let result = self.execute(&mut call);
+        let result = if self.data.committing.is_none() {
+            require_clean_index(&self.repo).and_then(|()| self.execute(&mut call))
+        } else {
+            self.execute(&mut call)
+        };
         if let Err(ref error) = result
             && !matches!(error, Error::TaskLockBusy { .. })
             && matches!(
@@ -371,6 +365,58 @@ fn contract(repo: &Path, bundle: &Bundle, state: &State) -> Result<Contract, Err
 }
 
 impl Record {
+    fn reconcile(
+        &mut self,
+        bundle: &Bundle,
+        state: &State,
+        approved: Contract,
+        explicit: bool,
+    ) -> Result<(), Error> {
+        let terms = supervised::execution(state)?;
+        if self.approved.repo != approved.repo
+            || self.approved.bundle != bundle.dir()
+            || self.approved.id != approved.id
+            || self.approved.branch != approved.branch
+            || self.host != terms.host
+            || self.remaining > self.budget
+            || self.budget > terms.budget
+            || self.recover && !terms.launch
+        {
+            return Err(Error::TaskIllegalTransition(
+                "runner registration conflicts with approval".into(),
+            ));
+        }
+        if self.approved.plan != approved.plan {
+            let mut old = state.clone();
+            old.execution
+                .as_mut()
+                .ok_or_else(|| Error::task_internal("missing execution terms"))?
+                .budget = self.budget;
+            let plan =
+                fs::read_to_string(bundle.dir().join("plan.md")).map_err(Error::task_internal)?;
+            let revised = lifecycle::supervised_hash(bundle, &old, &plan)? != self.approved.plan;
+            if (!explicit && self.renewal.as_ref() != Some(&approved.plan))
+                || (revised && self.committing.is_some())
+            {
+                return Err(Error::TaskIllegalTransition(
+                    "reapproved task needs an explicit run with no unfinished checkpoint".into(),
+                ));
+            }
+            let increase = terms.budget - self.budget;
+            self.remaining += increase.saturating_sub(self.debt);
+            self.debt = self.debt.saturating_sub(increase);
+            self.budget = terms.budget;
+            self.approved = approved;
+            if revised {
+                self.task = None;
+                self.feedback = None;
+            }
+            self.recover = terms.launch;
+        }
+
+        Ok(())
+    }
+
     fn new(approved: Contract, state: &State, path: String) -> Result<Self, Error> {
         let repo = &approved.repo;
         let terms = state
@@ -385,6 +431,7 @@ impl Record {
             .find(|p| p.is_file() && p.canonicalize().is_ok_and(|c| !c.starts_with(repo)))
             .ok_or_else(|| Error::task_internal(format!("{host} not found on PATH")))?;
         let base = head(repo)?;
+        require_clean_index(repo)?;
         if base == super::fingerprint::NO_HEAD
             || !changes(repo)?.is_empty()
             || state.tasks.iter().any(|t| t.status != TaskStatus::Pending)
@@ -396,6 +443,7 @@ impl Record {
         Ok(Self {
             tree: fingerprint(repo)?,
             approved,
+            renewal: None,
             recover: terms.launch,
             host,
             binary,
@@ -424,17 +472,22 @@ pub fn run(
     call: &mut Call,
     home: Option<String>,
     path: Option<String>,
-    options: Options,
+    mut options: Options,
 ) -> Result<Output, Error> {
     let dir = call
         .bundle
         .ok_or_else(|| Error::TaskUsage("run requires --bundle".into()))?;
+    let sessions = std::mem::take(&mut options.sessions);
     let mut job = Job::open(
         call.cwd,
         dir,
         &registry(home)?,
         Some((options, path.unwrap_or_default())),
     )?;
+    if job.data.pending {
+        execution::ensure_exited(&job.file.with_extension("pid"))?;
+    }
+    lifecycle::claim(call, &sessions)?;
     let result = job.drive(call.warn)?;
     job.data.recover = false;
     job.save()?;

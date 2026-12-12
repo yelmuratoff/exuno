@@ -32,6 +32,7 @@ pub const HELP: Help = Help {
         "task status",
         "task submit-plan",
         "task approve plan|push",
+        "task publish --bundle <dir>",
         "task next",
         "task verify [--timeout <seconds>]",
         "task done <task-id>",
@@ -146,6 +147,7 @@ pub fn run(
     }
     let claiming = claims(&parsed.action);
     let output = match parsed.action {
+        Action::ApprovePlan => task::runner::approve(&mut call, (env.home)(), (env.var)("PATH"))?,
         Action::Run {
             host,
             cents,
@@ -155,6 +157,7 @@ pub fn run(
             (env.home)(),
             (env.var)("PATH"),
             task::runner::Options {
+                sessions: host_sessions(env.var),
                 host,
                 cents,
                 launch,
@@ -261,11 +264,13 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
             cents,
             launch,
         } => task::supervised::enable(call, host, cents, launch),
-        Action::Run { .. } | Action::Recover => unreachable!("run handles the process environment"),
+        Action::ApprovePlan | Action::Run { .. } | Action::Recover => {
+            unreachable!("run handles the process environment")
+        }
         Action::Init { slug, verify } => lifecycle::init(call, &slug, &verify),
         Action::Status => lifecycle::status(call),
         Action::SubmitPlan => lifecycle::submit_plan(call),
-        Action::ApprovePlan => lifecycle::approve_plan(call),
+        Action::Publish => task::publication::publish(call),
         Action::ApprovePush => lifecycle::approve_push(call),
         Action::Next => lifecycle::next_task(call),
         Action::Verify { timeout } => verify::verify(call, timeout),

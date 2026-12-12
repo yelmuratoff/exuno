@@ -65,38 +65,52 @@ fn session_start_text(
     ))
 }
 
-fn pre_push_text(cwd: &Path) -> String {
+pub(super) fn pre_push_decision(cwd: &Path) -> (String, bool) {
     let Ok(root) = repo_root(cwd) else {
-        return String::new();
+        return (String::new(), false);
     };
     let entries = match fs::read_dir(root.join(".agent-work")) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return String::new(),
-        Err(err) => return unreadable(&err),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (String::new(), false),
+        Err(err) => return (unreadable(&err), true),
     };
     let mut gated: Option<(PushGate, Bundle)> = None;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(err) => return unreadable(&err),
+            Err(err) => return (unreadable(&err), true),
         };
         let bundle = Bundle::at(entry.path());
         if !bundle.dir().join("state.json").is_file() {
             continue;
         }
-        let gate = match bundle.load() {
-            Ok(state) => PushGate::of(&state),
-            Err(err) => return unreadable(&err),
+        let state = match bundle.load() {
+            Ok(state) => state,
+            Err(err) => return (unreadable(&err), true),
         };
+        let gate = PushGate::of(&state);
+        if state.supervised()
+            && let Some(gate) = gate
+        {
+            let dir = bundle.dir().disk_text();
+            let text = match gate {
+                PushGate::Awaiting | PushGate::BlockedAwaiting => format!(
+                    "Direct push is disabled for supervised work. Check exuno task resume-context --bundle \"{dir}\" and use exuno task publish after approval."
+                ),
+                _ => gate.reason(&dir),
+            };
+            return (text, true);
+        }
         if let Some(gate) = gate
             && gated.as_ref().is_none_or(|(held, _)| gate > *held)
         {
             gated = Some((gate, bundle));
         }
     }
-    gated
+    let text = gated
         .map(|(gate, bundle)| gate.reason(&bundle.dir().disk_text()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (text, false)
 }
 
 /// Why a bundle holds back a push, from the least to the most pressing.
@@ -345,7 +359,7 @@ pub(crate) fn session_start_for(
 /// Text for a pre-push hook. Unlike the other hooks it answers when the state
 /// cannot be read: pushing then needs the user's approval.
 pub fn pre_push(call: &mut Call) -> Output {
-    hook_output(pre_push_text(call.cwd))
+    hook_output(pre_push_decision(call.cwd).0)
 }
 
 /// Text for a `Stop` hook; the host blocks the stop when it is not empty. The

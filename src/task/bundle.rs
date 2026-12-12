@@ -208,8 +208,18 @@ impl Bundle {
     pub fn commit(
         &self,
         expected_version: u64,
+        next: State,
+        journal: JournalEntry,
+    ) -> Result<(), Error> {
+        self.commit_with(expected_version, next, journal, || Ok(()))
+    }
+
+    pub(super) fn commit_with(
+        &self,
+        expected_version: u64,
         mut next: State,
         journal: JournalEntry,
+        before_write: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         fs::create_dir_all(&self.dir).map_err(Error::task_internal)?;
         let _lock = Lock::acquire(self.dir.join("state.lock"))?;
@@ -224,6 +234,7 @@ impl Bundle {
                 found,
             });
         }
+        before_write()?;
         let now = clock::rfc3339(clock::now_secs());
         next.version = expected_version + 1;
         next.updated_at = now.clone();

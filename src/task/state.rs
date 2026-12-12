@@ -50,6 +50,7 @@ pub enum TaskStatus {
 pub struct Task {
     pub id: String,
     pub title: String,
+    pub scope_hash: Option<String>,
     pub status: TaskStatus,
     pub done_at: Option<String>,
     pub commit: Option<String>,
@@ -212,9 +213,13 @@ impl Serialize for TaskStatus {
 
 impl Serialize for Task {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("Task", 5)?;
+        let mut out =
+            serializer.serialize_struct("Task", 5 + usize::from(self.scope_hash.is_some()))?;
         out.serialize_field("id", &self.id)?;
         out.serialize_field("title", &self.title)?;
+        if let Some(hash) = &self.scope_hash {
+            out.serialize_field("scope_hash", hash)?;
+        }
         out.serialize_field("status", &self.status)?;
         out.serialize_field("done_at", &self.done_at)?;
         out.serialize_field("commit", &self.commit)?;
@@ -395,6 +400,7 @@ impl Task {
         Ok(Task {
             id: required(fields, "id", text)?,
             title: required(fields, "title", text)?,
+            scope_hash: optional(fields, "scope_hash", text)?,
             status: required(fields, "status", |v| TaskStatus::parse(v.as_str()?))?,
             done_at: optional(fields, "done_at", text)?,
             commit: optional(fields, "commit", text)?,

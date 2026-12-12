@@ -19,6 +19,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_plan("### Task 1: Add one\n")
+    }
+    fn with_plan(plan: &str) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
@@ -37,10 +40,10 @@ impl Fixture {
             .assert()
             .success();
         let bundle = PathBuf::from(String::from_utf8_lossy(&init.get_output().stdout).trim());
-        fs::write(bundle.join("plan.md"), "### Task 1: Add one\n").unwrap();
+        fs::write(bundle.join("plan.md"), plan).unwrap();
         let f = Self { repo, home, bundle };
         f.script("claude", r#"case "$(cat)" in
-  *"Independent reviewer."*) result=APPROVED ;;
+  *"Independent reviewer."*) result='APPROVED\nEvidence: one.txt — Matches the requested output.' ;;
   *) echo one >> one.txt; result=done ;;
 esac
 printf '{"type":"result","subtype":"success","is_error":false,"session_id":"id-%s","result":"%s","total_cost_usd":0.01}\n' "$$" "$result""#);
@@ -211,4 +214,35 @@ fn increased_allowance_keeps_a_staged_checkpoint() {
         .success();
     f.cmd().args(["approve", "plan"]).assert().success();
     f.finish();
+}
+
+#[test]
+fn untitled_task_uses_a_stable_checkpoint_subject() {
+    let f = Fixture::with_plan("### Task 1\n");
+    f.finish();
+    let output = Command::new("git")
+        .current_dir(f.repo.path())
+        .args(["log", "-1", "--format=%s"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"Task 1\n");
+}
+
+#[test]
+fn checkpoint_recovery_rejects_an_unrelated_index_change() {
+    let f = Fixture::new();
+    f.fail_before_commit();
+    f.repo.write("one.txt", "staged user edit\n");
+    f.repo.git(&["add", "one.txt"]);
+    f.repo.write("one.txt", "one\n");
+    f.cmd().arg("run").assert().failure();
+    let output = Command::new("git")
+        .current_dir(f.repo.path())
+        .args(["show", ":one.txt"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"staged user edit\n");
+    assert!(f.state()["tasks"][0]["commit"].is_null());
 }

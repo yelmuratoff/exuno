@@ -11,7 +11,7 @@ use crate::paths::DiskText;
 use crate::task::bundle::{Bundle, repo_root};
 use crate::task::clock;
 use crate::task::phase::Command;
-use crate::task::plan::{parse_tasks, plan_hash};
+use crate::task::plan::{plan_hash, sections};
 use crate::task::state::{JournalEntry, Phase, State, Task, TaskStatus};
 use crate::task::{Call, Output};
 use crate::transaction::manifest::sha256_hex;
@@ -156,6 +156,10 @@ impl Loaded {
 
 pub(super) fn supervised_hash(bundle: &Bundle, state: &State, plan: &str) -> Result<String, Error> {
     let spec = fs::read_to_string(bundle.dir().join("spec.md")).map_err(Error::task_internal)?;
+    approval_hash(state, plan, &spec)
+}
+
+fn approval_hash(state: &State, plan: &str, spec: &str) -> Result<String, Error> {
     let inputs = (
         state.schema_version,
         plan,
@@ -303,12 +307,20 @@ pub fn submit_plan(call: &mut Call) -> Result<Output, Error> {
 }
 
 pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
+    approve_plan_with_calls(call, 0, |_| Ok(()))
+}
+
+pub(super) fn approve_plan_with_calls(
+    call: &mut Call,
+    calls: u64,
+    prepare: impl FnOnce(&State) -> Result<(), Error>,
+) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
     let state = load_guarded(&bundle)?.into_ready()?;
     let to = target(&state, Command::ApprovePlan)?;
 
     let plan = bundle.dir().join("plan.md");
-    let (hash, text) = if state.supervised() {
+    let (hash, text, spec) = if state.supervised() {
         let terms = super::supervised::execution(&state)?;
         if terms.branch != super::supervised::branch(&bundle)? {
             return Err(Error::TaskIllegalTransition(format!(
@@ -317,36 +329,20 @@ pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
             )));
         }
         let text = fs::read_to_string(&plan).map_err(Error::task_internal)?;
-        (supervised_hash(&bundle, &state, &text)?, text)
+        let spec =
+            fs::read_to_string(bundle.dir().join("spec.md")).map_err(Error::task_internal)?;
+        (approval_hash(&state, &text, &spec)?, text, Some(spec))
     } else {
         (
             plan_hash(&plan)?,
             fs::read_to_string(&plan).map_err(Error::task_internal)?,
+            None,
         )
     };
-    let parsed = parse_tasks(&text)?;
-    if parsed.is_empty() {
-        return Err(Error::TaskUsage(
-            "no `### Task <id>:` headings were found in plan.md".to_owned(),
-        ));
+    let mut tasks = approved_tasks(&state, &text, spec.as_deref())?;
+    if state.supervised() {
+        require_capacity(&tasks, calls)?;
     }
-    let mut tasks: Vec<Task> = Vec::new();
-    for (id, title) in parsed {
-        if tasks.iter().any(|task| task.id == id) {
-            return Err(Error::TaskUsage(format!(
-                "plan.md has more than one heading for Task {id}"
-            )));
-        }
-        let earlier = state.tasks.iter().find(|task| task.id == id);
-        tasks.push(Task {
-            id,
-            title,
-            status: earlier.map_or(TaskStatus::Pending, |task| task.status),
-            done_at: earlier.and_then(|task| task.done_at.clone()),
-            commit: earlier.and_then(|task| task.commit.clone()),
-        });
-    }
-
     let to = settle(&state, to, &tasks);
     let mut next = state.clone();
     next.phase = to;
@@ -355,8 +351,30 @@ pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
         .current_task
         .clone()
         .filter(|id| tasks.iter().any(|task| &task.id == id));
+    if state.supervised()
+        && let Some(id) = &state.current_task
+        && tasks
+            .iter()
+            .find(|t| t.status != TaskStatus::Done)
+            .is_none_or(|t| &t.id != id)
+    {
+        let repo = repo_root(bundle.dir())?;
+        super::runner::require_clean_index(&repo)?;
+        if !super::runner::changes(&repo)?.is_empty() {
+            return Err(Error::TaskIllegalTransition(format!(
+                "preserve unfinished edits for task {id} and clean the checkout before reordering"
+            )));
+        }
+        next.current_task = None;
+        for task in &mut tasks {
+            if task.status == TaskStatus::InProgress {
+                task.status = TaskStatus::Pending;
+            }
+        }
+    }
     let count = tasks.len();
     next.tasks = tasks;
+    prepare(&next)?;
     bundle.commit(
         state.version,
         next,
@@ -376,12 +394,77 @@ pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
     })
 }
 
+fn require_capacity(tasks: &[Task], calls: u64) -> Result<(), Error> {
+    let unfinished = tasks
+        .iter()
+        .filter(|t| t.status != TaskStatus::Done)
+        .count() as u64;
+    let required = unfinished * 2 + 1;
+    let available = super::runner::MAX_CALLS.saturating_sub(calls);
+    if required > available {
+        return Err(Error::TaskUsage(format!(
+            "plan needs at least {required} agent calls but only {available} remain. Split the plan before approval"
+        )));
+    }
+    Ok(())
+}
+
+fn approved_tasks(state: &State, text: &str, spec: Option<&str>) -> Result<Vec<Task>, Error> {
+    let parsed = sections(text)?;
+    if parsed.is_empty() {
+        return Err(Error::TaskUsage(
+            "no `### Task <id>:` headings were found in plan.md".to_owned(),
+        ));
+    }
+    let common = if let Some(spec) = spec {
+        let inputs = (spec, &state.verify_command, parsed[0].preamble);
+        Some(sha256_hex(
+            &serde_json::to_vec(&inputs).map_err(Error::task_internal)?,
+        ))
+    } else {
+        None
+    };
+    let mut tasks: Vec<Task> = Vec::new();
+    for section in parsed {
+        let id = section.id;
+        if tasks.iter().any(|task| task.id == id) {
+            return Err(Error::TaskUsage(format!(
+                "plan.md has more than one heading for Task {id}"
+            )));
+        }
+        let scope_hash = common
+            .as_ref()
+            .map(|prefix| sha256_hex(format!("{prefix}{}", section.text).as_bytes()));
+        let earlier = state.tasks.iter().find(|task| {
+            task.id == id
+                && (task.status != TaskStatus::Done
+                    || !state.supervised()
+                    || task.scope_hash == scope_hash)
+        });
+        tasks.push(Task {
+            id: id.to_owned(),
+            title: section.title.to_owned(),
+            scope_hash,
+            status: earlier.map_or(TaskStatus::Pending, |task| task.status),
+            done_at: earlier.and_then(|task| task.done_at.clone()),
+            commit: earlier.and_then(|task| task.commit.clone()),
+        });
+    }
+
+    Ok(tasks)
+}
+
 pub fn approve_push(call: &mut Call) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
     let state = load_guarded(&bundle)?.into_ready()?;
     let to = target(&state, Command::ApprovePush)?;
     if state.supervised() {
-        super::supervised::require_final(&bundle, &state)?;
+        if call.bundle.is_none() {
+            return Err(Error::TaskUsage(
+                "supervised push approval requires --bundle".into(),
+            ));
+        }
+        return super::publication::approve(&bundle, &state);
     }
     let mut next = state.clone();
     next.phase = to;
@@ -541,4 +624,72 @@ pub fn resume(call: &mut Call) -> Result<Output, Error> {
         ),
     )?;
     Ok(phase_output("resume", to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::state::{ExecutionTerms, SUPERVISED_SCHEMA};
+
+    const PLAN: &str =
+        "Scope\n### Task 1: Alpha\n```\n### Task 3: Example\n```\n### Task 2: Beta\nBody\n";
+
+    fn completed() -> State {
+        let mut state = State::new("id", "slug", "true");
+        state.schema_version = SUPERVISED_SCHEMA;
+        state.execution = Some(ExecutionTerms {
+            host: "claude".into(),
+            budget: 500,
+            launch: false,
+            branch: "feature".into(),
+        });
+        state.tasks = approved_tasks(&state, PLAN, Some("spec")).unwrap();
+        assert_eq!(state.tasks.len(), 2);
+        for task in &mut state.tasks {
+            task.status = TaskStatus::Done;
+            task.commit = Some(task.id.clone());
+        }
+        state
+    }
+
+    #[test]
+    fn reapproval_preserves_only_unchanged_sections() {
+        let mut state = completed();
+        state.execution.as_mut().unwrap().budget += 100;
+        assert_eq!(
+            approved_tasks(&state, PLAN, Some("spec")).unwrap(),
+            state.tasks
+        );
+        for (word, changed) in [("Alpha", 0), ("Example", 0), ("Body", 1)] {
+            let revised =
+                approved_tasks(&state, &PLAN.replace(word, "Changed"), Some("spec")).unwrap();
+            assert_eq!(revised[changed].status, TaskStatus::Pending);
+            assert_eq!(revised[changed].commit, None);
+            assert_eq!(revised[1 - changed], state.tasks[1 - changed]);
+        }
+        let pending =
+            |tasks: Vec<Task>| tasks.iter().all(|task| task.status == TaskStatus::Pending);
+        assert!(pending(
+            approved_tasks(&state, &PLAN.replace("Scope", "Changed"), Some("spec")).unwrap()
+        ));
+        assert!(pending(
+            approved_tasks(&state, PLAN, Some("new spec")).unwrap()
+        ));
+        state.verify_command = "make test".into();
+        assert!(pending(approved_tasks(&state, PLAN, Some("spec")).unwrap()));
+    }
+
+    #[test]
+    fn approval_reserves_calls_after_prior_attempts() {
+        let mut tasks = completed().tasks;
+        let limit = super::super::runner::MAX_CALLS;
+        assert!(require_capacity(&tasks, limit).is_err());
+        require_capacity(&tasks, limit - 1).unwrap();
+        tasks[0].status = TaskStatus::InProgress;
+        assert!(require_capacity(&tasks, limit - 2).is_err());
+        require_capacity(&tasks, limit - 3).unwrap();
+        tasks[1].status = TaskStatus::Pending;
+        assert!(require_capacity(&tasks, limit - 4).is_err());
+        require_capacity(&tasks, limit - 5).unwrap();
+    }
 }

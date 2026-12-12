@@ -69,7 +69,6 @@ fn pre_tool_use(
     payload: &Map<String, Value>,
     cwd: &str,
     home: &dyn Fn() -> Option<String>,
-    warn: &mut dyn Write,
 ) -> Option<Value> {
     let command = payload.get("tool_input")?.get("command")?.as_str()?;
     let pushes = push::pushes(command);
@@ -86,28 +85,28 @@ fn pre_tool_use(
             directories.push(directory);
         }
     }
-    let decision = match host {
-        Host::Claude => "ask",
-        Host::Codex => "deny",
-    };
+    let mut result = None;
     for directory in &directories {
-        let mut call = Call {
-            cwd: Path::new(directory),
-            bundle: None,
-            warn: &mut *warn,
-        };
-        let text = hook::pre_push(&mut call).text;
+        let (text, deny) = hook::pre_push_decision(Path::new(directory));
         if !text.is_empty() {
-            return Some(json!({
+            let decision = if deny || host == Host::Codex {
+                "deny"
+            } else {
+                "ask"
+            };
+            result = Some(json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": decision,
                     "permissionDecisionReason": text,
                 }
             }));
+            if decision == "deny" {
+                break;
+            }
         }
     }
-    None
+    result
 }
 
 /// The response for one hook payload, or `None` when the host should carry on.
@@ -137,7 +136,7 @@ pub fn respond(
         return refuse(warn, "the payload has no cwd");
     };
     if name == "PreToolUse" {
-        return pre_tool_use(host, &payload, cwd, home, warn);
+        return pre_tool_use(host, &payload, cwd, home);
     }
     let event = match (name, payload.get("source").and_then(Value::as_str)) {
         ("Stop", _) => Event::Stop,

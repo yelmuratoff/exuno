@@ -43,6 +43,14 @@ impl Fixture {
         )
         .unwrap();
         let fixture = Self { repo, home, bundle };
+        fixture.stub(
+            r#"case "$prompt" in
+  *"Independent reviewer."*) result=APPROVED ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *"Scope: task 2 only"*) echo two > two.txt ;;
+  *) exit 20 ;;
+esac"#,
+        );
         let mut setup = fixture.cmd();
         setup.args(["supervise", "--host", "claude", "--budget-cents", budget]);
         if launch {
@@ -52,14 +60,6 @@ impl Fixture {
         for args in [&["submit-plan"][..], &["approve", "plan"]] {
             fixture.cmd().args(args).assert().success();
         }
-        fixture.stub(
-            r#"case "$prompt" in
-  *"Independent reviewer."*) result=APPROVED ;;
-  *"Scope: task 1 only"*) echo one > one.txt ;;
-  *"Scope: task 2 only"*) echo two > two.txt ;;
-  *) exit 20 ;;
-esac"#,
-        );
         fixture
     }
 
@@ -70,6 +70,12 @@ set -eu
 prompt=$(cat)
 result=done
 {body}
+if [ "$result" = APPROVED ]; then
+    case "$prompt" in
+        *"Scope: task 2 only"*) result='APPROVED\nEvidence: two.txt — Contains the expected second output.' ;;
+        *) result='APPROVED\nEvidence: one.txt — Contains the expected first output.' ;;
+    esac
+fi
 printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"id-%s","result":"%s","total_cost_usd":0.01}}\n' "$$" "$result"
 "#)).unwrap();
         fs::set_permissions(agent, fs::Permissions::from_mode(0o700)).unwrap();
@@ -168,7 +174,9 @@ fn final_review_changes_are_verified_committed_and_reviewed_again() {
     f.run().assert().success();
     assert_eq!(f.repo.read("fix.txt"), "fixed\n");
     assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    f.repo.git(&["remote", "add", "origin", "../fixture.git"]);
     f.cmd().args(["approve", "push"]).assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
 }
 
 #[test]
@@ -427,4 +435,83 @@ fn reviewer_overrun_survives_reapproval_without_replaying_builder() {
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["calls"], 6);
     assert_eq!(job["remaining"], 7);
+}
+
+#[test]
+fn refuses_a_staged_change_when_the_worktree_matches_head() {
+    let f = Fixture::new();
+    f.repo.write("one.txt", "base\n");
+    f.repo.git(&["add", "one.txt"]);
+    f.repo.git(&["commit", "-qm", "Baseline"]);
+    f.repo.write("one.txt", "user\n");
+    f.repo.git(&["add", "one.txt"]);
+    f.repo.write("one.txt", "base\n");
+    f.run().assert().failure();
+    assert_eq!(f.repo.read("one.txt"), "base\n");
+    assert_eq!(staged_one(&f), "user\n");
+}
+
+fn staged_one(f: &Fixture) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(f.repo.path())
+        .args(["show", ":one.txt"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn staged_user_edits_are_never_overwritten_at_checkpoint() {
+    let f = Fixture::new();
+    f.stub(
+        r#"case "$prompt" in
+    *"Independent reviewer."*) result=APPROVED ;;
+    *) echo user > one.txt; git add one.txt; echo one > one.txt ;;
+    esac"#,
+    );
+    f.run().assert().failure();
+    assert_eq!(staged_one(&f), "user\n");
+    assert_eq!(f.repo.read("one.txt"), "one\n");
+    assert!(f.state()["tasks"][0]["commit"].is_null());
+}
+
+#[test]
+fn failed_attempt_report_resumes_at_verification_without_replaying_the_builder() {
+    let f = Fixture::new();
+    let attempt = f.bundle.join("attempt-1.md");
+    fs::create_dir(&attempt).unwrap();
+    f.run().assert().failure();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["stage"], "verify");
+    assert_eq!(job["calls"], 1);
+    assert_eq!(job["remaining"], 99);
+    assert_eq!(job["worker"], job["sessions"][0]);
+    fs::remove_dir(attempt).unwrap();
+    f.cmd().arg("resume").assert().success();
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 5);
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+}
+
+#[test]
+fn reviewer_must_give_evidence_from_the_changed_files() {
+    for verdict in [
+        "APPROVED",
+        r"APPROVED\nEvidence: unrelated.txt — Contains the correct output.",
+        r"APPROVED\nEvidence: one.txt — ",
+    ] {
+        let f = Fixture::new();
+        f.stub(&format!(
+            r#"case "$prompt" in
+        *"Independent reviewer."*) result='{verdict} ';;
+        *) echo one >> one.txt ;;
+        esac"#
+        ));
+        f.run().assert().failure();
+        assert_eq!(f.state()["phase"], "blocked");
+        assert!(f.state()["tasks"][0]["commit"].is_null());
+        assert_eq!(f.repo.read("one.txt"), "one\n");
+    }
 }

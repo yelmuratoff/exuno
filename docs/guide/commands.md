@@ -185,6 +185,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task status` | Prints where the task stands |
 | `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
+| `task publish --bundle <dir>` | Sends a supervised task’s approved revision to its approved origin branch and checks the remote before marking the task done |
 | `task next` | Marks the next task in progress and prints its id |
 | `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 1200 seconds |
 | `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |

@@ -3364,6 +3364,28 @@ fn supervised_execution_settings_cannot_change_after_approval() {
 }
 
 #[test]
+fn supervised_approval_reserves_calls_for_every_worker_reviewer_and_final_review() {
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "limits");
+    let plan = (1..=49)
+        .map(|id| format!("### Task {id}: Change\n"))
+        .collect::<String>();
+    fs::write(dir.join("plan.md"), format!("{plan}### Task 50: More\n")).unwrap();
+    assert!(run(&dir, SUPERVISE).status.success());
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    let rejected = run(&dir, &["approve", "plan"]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(stderr(&rejected).contains("101 agent calls"));
+    assert_eq!(
+        read_json(&dir.join("state.json"))["phase"],
+        "awaiting_plan_approval"
+    );
+    fs::write(dir.join("plan.md"), plan).unwrap();
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+}
+
+#[test]
 fn supervised_approval_binds_spec_and_verification_command() {
     let repo = temp_repo();
     repo.git(&["switch", "-c", "feature"]);
@@ -3394,6 +3416,29 @@ fn supervised_approval_binds_spec_and_verification_command() {
     ok(&["approve", "plan"]);
     assert_ne!(state()["plan_hash"], revised);
     ok(&["next"]);
+}
+
+#[test]
+fn revised_order_never_assigns_unfinished_edits_to_a_prerequisite() {
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "reorder");
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    for args in [SUPERVISE, &["submit-plan"], &["approve", "plan"], &["next"]] {
+        assert!(run(&dir, args).status.success());
+    }
+    fs::write(dir.join("plan.md"), format!("### Task 0: Setup\n{THREE}")).unwrap();
+    assert!(!run(&dir, &["next"]).status.success());
+    repo.write("README.md", "unfinished\n");
+    assert!(!run(&dir, &["approve", "plan"]).status.success());
+    repo.write("README.md", "demo\n");
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert!(state["current_task"].is_null());
+    assert_eq!(state["tasks"][1]["status"], "pending");
+    assert!(run(&dir, &["next"]).status.success());
+    let state: Value = serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["current_task"], "0");
 }
 
 #[test]
@@ -3496,6 +3541,7 @@ fn supervised_review_covers_the_exact_branch_task_and_tree() {
     assert!(stdout(&stop_as(&repo, "owner", &[])).contains("still finalizing"));
     assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
     ok(&["block", "--reason", "pending"]);
+    assert!(stdout(&run(&dir, &["resume-context"])).contains("exuno task resume --bundle"));
     assert!(stdout(&stop_as(&repo, "owner", &[])).is_empty());
     assert!(stdout(&hook(&repo, &["pre-push"])).contains("blocked during finalization"));
     ok(&["resume"]);
@@ -3515,6 +3561,7 @@ fn supervised_review_covers_the_exact_branch_task_and_tree() {
     supervised::reviewed(&mut call, "final", "worker", "fresh").unwrap();
     supervised::finalize(&mut call).unwrap();
     assert_eq!(state()["phase"], "awaiting_push_approval");
+    repo.git(&["remote", "add", "origin", "../fixture.git"]);
     repo.git(&["switch", "-c", "wrong-branch"]);
     assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(5));
     repo.git(&["switch", "feature"]);
@@ -3523,20 +3570,43 @@ fn supervised_review_covers_the_exact_branch_task_and_tree() {
     assert_eq!(state()["phase"], "awaiting_plan_approval");
     assert!(state()["review"].is_null());
     assert!(state()["last_verify"].is_null());
-    ok(&["approve", "plan"]);
-    assert_eq!(state()["phase"], "finalizing");
+    let reapprove = |call: &mut Call, label: &str| {
+        ok(&["approve", "plan"]);
+        assert_eq!(state()["phase"], "executing");
+        assert_eq!(state()["tasks"][0]["status"], "pending");
+        assert!(state()["tasks"][0]["commit"].is_null());
+        assert!(state()["tasks"][0]["done_at"].is_null());
+        ok(&["next"]);
+        repo.write("README.md", label);
+        ok(&["verify"]);
+        supervised::reviewed(call, "1", "worker", label).unwrap();
+        ok(&["done", "1"]);
+        ok(&[
+            "checkpoint",
+            "--task",
+            "1",
+            "--message",
+            label,
+            "--paths",
+            "README.md",
+        ]);
+        assert_eq!(state()["phase"], "finalizing");
+    };
+    reapprove(&mut call, "Revised");
     ok(&["verify"]);
     supervised::reviewed(&mut call, "final", "worker", "last").unwrap();
     supervised::finalize(&mut call).unwrap();
     fs::write(dir.join("spec.md"), "Updated scope").unwrap();
     assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
     assert_eq!(state()["phase"], "awaiting_plan_approval");
-    ok(&["approve", "plan"]);
+    reapprove(&mut call, "Updated");
     ok(&["verify"]);
     supervised::reviewed(&mut call, "final", "worker", "updated").unwrap();
     supervised::finalize(&mut call).unwrap();
+    assert!(stdout(&run(&dir, &["resume-context"])).contains("only approval"));
     ok(&["approve", "push"]);
-    assert_eq!(state()["phase"], "done");
+    assert_eq!(state()["phase"], "awaiting_push_approval");
+    assert!(stdout(&run(&dir, &["resume-context"])).contains("exuno task publish --bundle"));
 }
 
 #[test]

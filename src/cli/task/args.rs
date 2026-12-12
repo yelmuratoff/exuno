@@ -36,6 +36,7 @@ pub(super) enum Action {
     SubmitPlan,
     ApprovePlan,
     ApprovePush,
+    Publish,
     Next,
     Verify {
         timeout: u64,
@@ -143,6 +144,13 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         return Ok(Parsed::help());
     };
     let action = match command.as_str() {
+        "publish" => {
+            reject_leftovers(command, &options, rest)?;
+            if bundle.is_none() {
+                return Err(usage("publish requires --bundle"));
+            }
+            Action::Publish
+        }
         "recover" => {
             reject_leftovers(command, &options, rest)?;
             Action::Recover

@@ -92,19 +92,24 @@ fn spawn(command: &str, dir: &Path, log: File) -> Result<Child, Error> {
 #[cfg(unix)]
 pub(super) fn end_tree(child: &mut Child) -> bool {
     let pgid = child.id();
-    let exited =
-        signal_group("TERM", pgid) && matches!(wait_within(child, KILL_GRACE), Ok(Some(_)));
-    signal_group("KILL", pgid) || exited || matches!(child.try_wait(), Ok(Some(_)))
+    let exited = signal_group("TERM", pgid).unwrap_or(false)
+        && matches!(wait_within(child, KILL_GRACE), Ok(Some(_)));
+    signal_group("KILL", pgid).unwrap_or(false) || exited || matches!(child.try_wait(), Ok(Some(_)))
 }
 
 #[cfg(unix)]
-fn signal_group(signal: &str, pgid: u32) -> bool {
+pub(super) fn group_alive(pgid: u32) -> Result<bool, Error> {
+    signal_group("0", pgid).map_err(Error::task_internal)
+}
+
+#[cfg(unix)]
+fn signal_group(signal: &str, pgid: u32) -> std::io::Result<bool> {
     Command::new("/bin/kill")
         .args(group_signal_args(signal, pgid))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .map(|status| status.success())
 }
 
 #[cfg(unix)]

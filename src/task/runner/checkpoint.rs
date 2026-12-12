@@ -62,6 +62,7 @@ impl Job {
         {
             return Err(mismatch());
         }
+        require_clean_index(&self.repo)?;
         let parent = self.data.head.clone();
         let tree = self.worktree(&parent, &paths)?;
         if self.data.tree != fingerprint(&self.repo)? {
@@ -90,6 +91,11 @@ impl Job {
         if intent.parent != self.data.head || intent.paths.is_empty() {
             return Err(mismatch());
         }
+        let message = if intent.message.is_empty() {
+            format!("Task {id}")
+        } else {
+            intent.message.clone()
+        };
         if head(&self.repo)? == intent.parent {
             if self.paths()? != intent.paths
                 || self.worktree(&intent.parent, &intent.paths)? != intent.tree
@@ -101,6 +107,7 @@ impl Job {
                 if index != intent.index {
                     return Err(mismatch());
                 }
+                require_clean_index(&self.repo)?;
                 checkpoint::stage(&self.repo, &intent.paths)?;
             }
             if index_tree(&self.repo)? != intent.tree
@@ -109,7 +116,7 @@ impl Job {
             {
                 return Err(mismatch());
             }
-            checkpoint::commit_index(&self.repo, &intent.message, None)?;
+            checkpoint::commit_index(&self.repo, &message, None)?;
         }
         let current = head(&self.repo)?;
         let out = git(
@@ -124,7 +131,7 @@ impl Job {
             ],
             None,
         )?;
-        let expected = format!("{}\n{}\n{}", intent.parent, intent.tree, intent.message);
+        let expected = format!("{}\n{}\n{message}", intent.parent, intent.tree);
         if !out.status.success()
             || String::from_utf8_lossy(&out.stdout).trim() != expected
             || !changes(&self.repo)?.is_empty()
