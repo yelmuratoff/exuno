@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::paths::DiskText;
 use crate::task::Call;
 use crate::task::clock;
-use crate::task::state::{JournalEntry, SCHEMA_VERSION, State};
+use crate::task::state::{JournalEntry, SCHEMA_VERSION, SUPERVISED_SCHEMA, State};
 
 const LOCK_BUDGET: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(10);
@@ -175,11 +175,13 @@ impl Bundle {
                 reason: err.to_string(),
             })?;
         match value.get("schema_version").and_then(|v| v.as_u64()) {
-            Some(found) if found != u64::from(SCHEMA_VERSION) => {
+            Some(found)
+                if ![u64::from(SCHEMA_VERSION), u64::from(SUPERVISED_SCHEMA)].contains(&found) =>
+            {
                 return Err(Error::TaskUnsupportedSchema {
                     path: path.disk_text(),
                     found,
-                    supported: SCHEMA_VERSION,
+                    supported: SUPERVISED_SCHEMA,
                 });
             }
             _ => {}
@@ -206,8 +208,18 @@ impl Bundle {
     pub fn commit(
         &self,
         expected_version: u64,
+        next: State,
+        journal: JournalEntry,
+    ) -> Result<(), Error> {
+        self.commit_with(expected_version, next, journal, || Ok(()))
+    }
+
+    pub(super) fn commit_with(
+        &self,
+        expected_version: u64,
         mut next: State,
         journal: JournalEntry,
+        before_write: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         fs::create_dir_all(&self.dir).map_err(Error::task_internal)?;
         let _lock = Lock::acquire(self.dir.join("state.lock"))?;
@@ -222,6 +234,7 @@ impl Bundle {
                 found,
             });
         }
+        before_write()?;
         let now = clock::rfc3339(clock::now_secs());
         next.version = expected_version + 1;
         next.updated_at = now.clone();
@@ -442,7 +455,7 @@ mod tests {
         assert_eq!(err.exit_code(), 1);
         let message = err.to_string();
         assert!(message.contains("99"), "{message}");
-        assert!(message.contains("supported 1"), "{message}");
+        assert!(message.contains("supported 2"), "{message}");
     }
 
     #[test]

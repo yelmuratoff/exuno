@@ -14,10 +14,27 @@ use crate::paths::DiskText;
 /// Fails with `Error::TaskUsage` naming the line of a code fence that never closes,
 /// because it would hide every later task.
 pub fn parse_tasks(plan_md: &str) -> Result<Vec<(String, String)>, Error> {
-    let mut tasks = Vec::new();
+    Ok(sections(plan_md)?
+        .into_iter()
+        .map(|s| (s.id.to_owned(), s.title.to_owned()))
+        .collect())
+}
+
+pub(super) struct Section<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub preamble: &'a str,
+    pub text: &'a str,
+}
+
+pub(super) fn sections(plan_md: &str) -> Result<Vec<Section<'_>>, Error> {
+    let mut headings = Vec::new();
     let mut in_fence = false;
     let mut fence_line = 0;
-    for (index, line) in plan_md.lines().enumerate() {
+    let mut offset = 0;
+    for (index, line) in plan_md.split_inclusive('\n').enumerate() {
+        let start = offset;
+        offset += line.len();
         if line.starts_with("```") {
             in_fence = !in_fence;
             if in_fence {
@@ -38,14 +55,27 @@ pub fn parse_tasks(plan_md: &str) -> Result<Vec<(String, String)>, Error> {
         }
         let title = rest[id.len()..].trim_start();
         let title = title.strip_prefix(':').unwrap_or(title).trim();
-        tasks.push((id.to_owned(), title.to_owned()));
+        headings.push((id, title, start));
     }
     if in_fence {
         return Err(Error::TaskUsage(format!(
             "the code fence opened at line {fence_line} of plan.md never closes and hides the Task headings after it; close it and approve again"
         )));
     }
-    Ok(tasks)
+    let preamble = &plan_md[..headings.first().map_or(plan_md.len(), |h| h.2)];
+    Ok(headings
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, title, start))| {
+            let end = headings.get(i + 1).map_or(plan_md.len(), |h| h.2);
+            Section {
+                id,
+                title,
+                preamble,
+                text: plan_md[start..end].trim_end(),
+            }
+        })
+        .collect())
 }
 
 fn is_blank(c: char) -> bool {

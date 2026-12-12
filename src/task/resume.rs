@@ -161,6 +161,47 @@ fn push_step(state: &State, bundle: &Bundle, dir: &str) -> String {
 }
 
 pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String {
+    if state.supervised() {
+        match state.phase {
+            Phase::Planning => {
+                return format!(
+                    "Finish spec.md and plan.md, then run exuno task submit-plan --bundle \"{dir}\"."
+                );
+            }
+            Phase::AwaitingPlanApproval => {
+                let Some(terms) = &state.execution else {
+                    return "Missing execution settings. Review state.json before approving."
+                        .to_owned();
+                };
+                return format!(
+                    "Confirm approval of plan.md, spec.md, verification and {}. Ask only if approval is missing. Then run exuno task approve plan --bundle \"{dir}\".",
+                    terms.summary()
+                );
+            }
+            Phase::Executing | Phase::Finalizing => {
+                return format!(
+                    "Continue the supervised run with exuno task run --bundle \"{dir}\"."
+                );
+            }
+            Phase::AwaitingPushApproval if super::publication::approved(bundle, state) => {
+                return format!(
+                    "Publish the approved revision with exuno task publish --bundle \"{dir}\"."
+                );
+            }
+            Phase::AwaitingPushApproval => {
+                return format!(
+                    "Follow long-task section 4. Show the reviewed revision and verification result. In Claude Code with the shipped ask rules, the permission prompt for exuno task approve push --bundle \"{dir}\" is the only approval. Otherwise ask once through the question tool before running that command."
+                );
+            }
+            Phase::Blocked => {
+                let reason = blocked_reason(bundle);
+                return format!(
+                    "Blocked: {reason}. If the budget ran out, stay blocked and follow long-task recovery for a budget increase. Otherwise resolve the blocker, asking only if needed, then run exuno task resume --bundle \"{dir}\"."
+                );
+            }
+            _ => {}
+        }
+    }
     if matches!(state.phase, Phase::Executing | Phase::AwaitingPushApproval)
         && let Some(step) = uncommitted_done(state)
     {
@@ -179,7 +220,7 @@ pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String 
             ),
             None => "Run \"exuno task next\".".to_owned(),
         },
-        Phase::AwaitingPushApproval => push_step(state, bundle, dir),
+        Phase::Finalizing | Phase::AwaitingPushApproval => push_step(state, bundle, dir),
         Phase::Blocked => {
             let reason = blocked_reason(bundle);
             format!("Blocked: {reason}. Resolve it with the user, then run \"exuno task resume\".")

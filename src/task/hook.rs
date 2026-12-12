@@ -19,25 +19,42 @@ use crate::task::{Call, Output, clock, transcript, warn};
 const COMPACT_LEAD: &str = "If this session was working on the task below, continue it from this state; otherwise ignore this block.";
 const MAX_STALLED_BLOCKS: u32 = 3;
 
-fn newest_active(call: &mut Call) -> Result<Option<(Bundle, State)>, Error> {
-    let Some(bundle) = Bundle::active(call.cwd, call.warn)?.into_iter().next() else {
-        return Ok(None);
-    };
-    let state = load_guarded(&bundle)?.into_state();
-    Ok(Some((bundle, state)))
-}
-
-fn session_start_text(call: &mut Call, source: &str) -> Result<String, Error> {
+fn session_start_text(
+    call: &mut Call,
+    source: &str,
+    session: Option<&str>,
+) -> Result<String, Error> {
     if !matches!(source, "compact" | "startup" | "resume" | "clear" | "fork") {
         return Ok(String::new());
     }
-    let Some((bundle, state)) = newest_active(call)? else {
+    let active = Bundle::active(call.cwd, call.warn)?;
+    let selected = match session {
+        Some(id) => {
+            let mut selected = None;
+            for bundle in &active {
+                if bundle.load()?.sessions.iter().any(|owner| owner == id) {
+                    if selected.is_some() {
+                        return Ok(String::new());
+                    }
+                    selected = Some(bundle);
+                }
+            }
+            selected.or_else(|| (active.len() == 1).then(|| &active[0]))
+        }
+        None => (active.len() == 1).then(|| &active[0]),
+    };
+    let Some(bundle) = selected else {
         return Ok(String::new());
     };
-    if source == "compact" {
+    let state = load_guarded(bundle)?.into_state();
+    let owned = session.is_some_and(|id| state.sessions.iter().any(|owner| owner == id));
+    if source == "compact" && session.is_some() && !owned && !state.sessions.is_empty() {
+        return Ok(String::new());
+    }
+    if source == "compact" || owned {
         return Ok(format!(
             "{COMPACT_LEAD}\n{}",
-            resume_context(&state, &bundle)
+            resume_context(&state, bundle)
         ));
     }
     Ok(format!(
@@ -48,38 +65,52 @@ fn session_start_text(call: &mut Call, source: &str) -> Result<String, Error> {
     ))
 }
 
-fn pre_push_text(cwd: &Path) -> String {
+pub(super) fn pre_push_decision(cwd: &Path) -> (String, bool) {
     let Ok(root) = repo_root(cwd) else {
-        return String::new();
+        return (String::new(), false);
     };
     let entries = match fs::read_dir(root.join(".agent-work")) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return String::new(),
-        Err(err) => return unreadable(&err),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (String::new(), false),
+        Err(err) => return (unreadable(&err), true),
     };
     let mut gated: Option<(PushGate, Bundle)> = None;
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
-            Err(err) => return unreadable(&err),
+            Err(err) => return (unreadable(&err), true),
         };
         let bundle = Bundle::at(entry.path());
         if !bundle.dir().join("state.json").is_file() {
             continue;
         }
-        let gate = match bundle.load() {
-            Ok(state) => PushGate::of(&state),
-            Err(err) => return unreadable(&err),
+        let state = match bundle.load() {
+            Ok(state) => state,
+            Err(err) => return (unreadable(&err), true),
         };
+        let gate = PushGate::of(&state);
+        if state.supervised()
+            && let Some(gate) = gate
+        {
+            let dir = bundle.dir().disk_text();
+            let text = match gate {
+                PushGate::Awaiting | PushGate::BlockedAwaiting => format!(
+                    "Direct push is disabled for supervised work. Check exuno task resume-context --bundle \"{dir}\" and use exuno task publish after approval."
+                ),
+                _ => gate.reason(&dir),
+            };
+            return (text, true);
+        }
         if let Some(gate) = gate
             && gated.as_ref().is_none_or(|(held, _)| gate > *held)
         {
             gated = Some((gate, bundle));
         }
     }
-    gated
+    let text = gated
         .map(|(gate, bundle)| gate.reason(&bundle.dir().disk_text()))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (text, false)
 }
 
 /// Why a bundle holds back a push, from the least to the most pressing.
@@ -92,6 +123,8 @@ enum PushGate {
     Replanning,
     BlockedExecuting,
     Executing,
+    BlockedFinalizing,
+    Finalizing,
 }
 
 impl PushGate {
@@ -99,6 +132,8 @@ impl PushGate {
         let approved_before = state.plan_hash.is_some();
         match (state.phase, state.blocked_from) {
             (Phase::Executing, _) => Some(Self::Executing),
+            (Phase::Finalizing, _) => Some(Self::Finalizing),
+            (Phase::Blocked, Some(Phase::Finalizing)) => Some(Self::BlockedFinalizing),
             (Phase::AwaitingPlanApproval, _) if approved_before => Some(Self::Replanning),
             (Phase::AwaitingPushApproval, _) => Some(Self::Awaiting),
             (Phase::Blocked, Some(Phase::Executing)) => Some(Self::BlockedExecuting),
@@ -113,6 +148,8 @@ impl PushGate {
     fn reason(self, dir: &str) -> String {
         match self {
             Self::Executing => "A task bundle is executing; pushing needs the user's approval.".to_owned(),
+            Self::Finalizing => "A task bundle is finalizing. Finish the branch review before requesting push approval.".to_owned(),
+            Self::BlockedFinalizing => "A task bundle is blocked during finalization. Resolve the blocker and finish review before requesting push approval.".to_owned(),
             Self::Replanning => "A task bundle waits for its changed plan to be approved; pushing needs the user's approval.".to_owned(),
             Self::BlockedReplanning => "A task bundle is blocked while its changed plan waits for approval; pushing needs the user's approval.".to_owned(),
             Self::BlockedExecuting => "A task bundle is blocked while executing; pushing needs the user's approval.".to_owned(),
@@ -209,7 +246,8 @@ fn hold_text(state: &State, bundle: &Bundle) -> String {
         .filter(|task| task.status == TaskStatus::Done)
         .count();
     format!(
-        "Task bundle {dir} is still executing ({done} of {} tasks done), and this session is the one working on it, so the turn continues here. Next: {}\nIf only the user can unblock the work, run \"exuno task --bundle {dir} block --reason '<what you need>'\" and then ask them. A blocked bundle lets the turn end.",
+        "Task bundle {dir} is still {} ({done} of {} tasks done), and this session is the one working on it, so the turn continues here. Next: {}\nIf only the user can unblock the work, run \"exuno task --bundle {dir} block --reason '<what you need>'\" and then ask them. A blocked bundle lets the turn end.",
+        state.phase.as_str(),
         state.tasks.len(),
         next_command(state, bundle, &dir)
     )
@@ -220,10 +258,14 @@ fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
         return Ok(String::new());
     };
     let state = load_guarded(&bundle)?.into_state();
-    if state.phase != Phase::Executing {
+    if !matches!(state.phase, Phase::Executing | Phase::Finalizing) {
         return Ok(String::new());
     }
-    let nudge = handoff_nudge(&bundle, &state, request.transcript, call.warn);
+    let nudge = if state.supervised() {
+        None
+    } else {
+        handoff_nudge(&bundle, &state, request.transcript, call.warn)
+    };
     let stalled = state
         .stop_hold
         .filter(|hold| hold.at_version == state.version)
@@ -247,8 +289,8 @@ fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
     let entry = match (&nudge, holds) {
         (Some(nudge), false) => journal(
             "handoff-nudge",
-            Phase::Executing,
-            Phase::Executing,
+            state.phase,
+            state.phase,
             Some(nudge.task.clone()),
             json!({ "tokens": nudge.tokens }),
         ),
@@ -259,8 +301,8 @@ fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
             }
             journal(
                 "stop-hold",
-                Phase::Executing,
-                Phase::Executing,
+                state.phase,
+                state.phase,
                 state.current_task.clone(),
                 detail,
             )
@@ -298,11 +340,17 @@ fn fail_open(call: &mut Call, result: Result<String, Error>) -> Output {
     }))
 }
 
-/// Text for a Claude or Codex `SessionStart` hook; empty unless the newest
-/// active bundle of the repository at `call.cwd` has something to inject.
 pub fn session_start(call: &mut Call, source: Option<&str>) -> Output {
+    session_start_for(call, source, None)
+}
+
+pub(crate) fn session_start_for(
+    call: &mut Call,
+    source: Option<&str>,
+    session: Option<&str>,
+) -> Output {
     let result = match source {
-        Some(source) => session_start_text(call, source),
+        Some(source) => session_start_text(call, source, session),
         None => Ok(String::new()),
     };
     fail_open(call, result)
@@ -311,7 +359,7 @@ pub fn session_start(call: &mut Call, source: Option<&str>) -> Output {
 /// Text for a pre-push hook. Unlike the other hooks it answers when the state
 /// cannot be read: pushing then needs the user's approval.
 pub fn pre_push(call: &mut Call) -> Output {
-    hook_output(pre_push_text(call.cwd))
+    hook_output(pre_push_decision(call.cwd).0)
 }
 
 /// Text for a `Stop` hook; the host blocks the stop when it is not empty. The
@@ -328,10 +376,11 @@ pub fn stop(call: &mut Call, request: &StopRequest) -> Output {
 mod tests {
     use super::*;
 
-    const PHASES: [Phase; 7] = [
+    const PHASES: [Phase; 8] = [
         Phase::Planning,
         Phase::AwaitingPlanApproval,
         Phase::Executing,
+        Phase::Finalizing,
         Phase::AwaitingPushApproval,
         Phase::Done,
         Phase::Blocked,
@@ -352,6 +401,7 @@ mod tests {
         for approved in [false, true] {
             let gated_from = |p: Phase| match p {
                 Phase::Executing => Some(BlockedExecuting),
+                Phase::Finalizing => Some(BlockedFinalizing),
                 Phase::AwaitingPlanApproval if approved => Some(BlockedReplanning),
                 Phase::AwaitingPushApproval => Some(BlockedAwaiting),
                 _ => None,
@@ -360,6 +410,7 @@ mod tests {
                 for from in std::iter::once(None).chain(PHASES.map(Some)) {
                     let expected = match phase {
                         Phase::Executing => Some(Executing),
+                        Phase::Finalizing => Some(Finalizing),
                         Phase::AwaitingPlanApproval if approved => Some(Replanning),
                         Phase::AwaitingPushApproval => Some(Awaiting),
                         Phase::Blocked => from.and_then(gated_from),

@@ -54,6 +54,13 @@ pub fn fragment(tool: &Tool) -> Option<&'static str> {
     tool.base_payload("tasks")?.contents_utf8()
 }
 
+pub(crate) fn home_fragment(fragment: &str) -> String {
+    fragment.replace(
+        "exuno task hook ",
+        r#"PATH=\"${HOME:?}/.local/bin${PATH:+:$PATH}\" exuno task hook "#,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,7 +221,13 @@ mod tests {
         assert!(COMMAND.contains(&format!("`{NAME}` skill")));
         assert!(!COMMAND.contains("disable-model-invocation"));
         for text in [SKILL, COMMAND] {
+            assert!(text.contains("exuno task supervise --bundle <bundle path>"));
+            assert!(text.contains("exuno task run --bundle <bundle path>"));
+            assert!(text.contains("--host claude --budget-cents"));
+            assert!(text.contains("--host codex --budget-cents 0"));
+            assert!(text.contains("--launch-agent"));
             assert!(text.contains("exuno task approve push --bundle <bundle path>"));
+            assert!(text.contains("exuno task publish --bundle <bundle path>"));
             for banned in [
                 concat!("agent", "-task"),
                 "~/",

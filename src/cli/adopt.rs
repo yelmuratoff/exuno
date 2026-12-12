@@ -296,10 +296,12 @@ impl<'a> Resolver<'a> {
             Some(source) => source.bytes()?,
             None => Vec::new(),
         };
+        let both = json_keys::with_fragment(fragment, &tasks::home_fragment(fragment))
+            .map_err(Error::Config)?;
         let keys = json_keys::left_entries(
             &String::from_utf8_lossy(&live),
             &String::from_utf8_lossy(&source),
-            fragment,
+            &both,
         )
         .map_err(Error::Config)?;
         Ok(Ok(TaskHooks::Left(keys)))
