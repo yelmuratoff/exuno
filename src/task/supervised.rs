@@ -2,41 +2,95 @@ use super::bundle::{Bundle, repo_root};
 use super::checkpoint::current_branch;
 use super::fingerprint::{NO_HEAD, git};
 use super::lifecycle::{journal, load_guarded, phase_output};
-use super::state::{Phase, Review, SUPERVISED_SCHEMA, State, TaskStatus, VerifyRecord};
+use super::state::{
+    ExecutionTerms, Phase, Review, SUPERVISED_SCHEMA, State, TaskStatus, VerifyRecord,
+};
 use super::verify::passing_verify;
 use super::{Call, Output};
 use crate::Error;
 use serde_json::json;
 
-pub fn enable(call: &mut Call) -> Result<Output, Error> {
+pub fn enable(call: &mut Call, host: String, cents: u32, launch: bool) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
-    let mut state = bundle.load()?;
-    if state.phase != Phase::Planning {
-        return Err(Error::TaskIllegalTransition(
-            "supervise requires a planning bundle".into(),
-        ));
-    }
-    if !state.supervised() {
+    let mut state = load_guarded(&bundle)?.into_ready()?;
+    let terms = ExecutionTerms {
+        host,
+        budget: cents,
+        launch,
+        branch: branch(&bundle)?,
+    };
+    validate_terms(&terms)?;
+    let from = state.phase;
+    let to = match from {
+        Phase::Planning => Phase::Planning,
+        Phase::Blocked
+            if state.supervised()
+                && state.plan_hash.is_some()
+                && matches!(
+                    state.blocked_from,
+                    Some(Phase::Executing | Phase::Finalizing)
+                ) =>
+        {
+            let previous = execution(&state)?;
+            if terms.host != previous.host
+                || terms.launch != previous.launch
+                || terms.branch != previous.branch
+                || terms.budget <= previous.budget
+            {
+                return Err(Error::TaskIllegalTransition(
+                    "a blocked task can only increase its total budget with the same host, launch setting and branch".into(),
+                ));
+            }
+            state.blocked_from = None;
+            state.review = None;
+            state.last_verify = None;
+            Phase::AwaitingPlanApproval
+        }
+        _ => {
+            return Err(Error::TaskIllegalTransition(
+                "supervise requires planning or a blocked supervised run".into(),
+            ));
+        }
+    };
+    if state.execution.as_ref() != Some(&terms) || !state.supervised() {
+        let detail = json!({"previous": state.execution, "execution": terms, "approved_hash": state.plan_hash});
         state.schema_version = SUPERVISED_SCHEMA;
+        state.execution = Some(terms);
+        state.phase = to;
         bundle.commit(
             state.version,
             state,
-            journal(
-                "supervise",
-                Phase::Planning,
-                Phase::Planning,
-                None,
-                json!({}),
-            ),
+            journal("supervise", from, to, None, detail),
         )?;
     }
-    Ok(phase_output("supervise", Phase::Planning))
+    Ok(phase_output("supervise", to))
 }
 
-fn branch(bundle: &Bundle) -> Result<String, Error> {
+fn validate_terms(terms: &ExecutionTerms) -> Result<(), Error> {
+    if !matches!(
+        (terms.host.as_str(), terms.budget),
+        ("claude", 1..) | ("codex", 0)
+    ) {
+        return Err(Error::TaskUsage("Claude requires a positive budget in cents. Codex requires a subscription and --budget-cents 0.".into()));
+    }
+    if terms.launch && !cfg!(target_os = "macos") {
+        return Err(Error::TaskUsage("--launch-agent requires macOS".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn execution(state: &State) -> Result<&ExecutionTerms, Error> {
+    let terms = state.execution.as_ref().ok_or_else(|| {
+        Error::TaskIllegalTransition("supervised task has no execution settings".into())
+    })?;
+    validate_terms(terms)?;
+    Ok(terms)
+}
+
+pub(super) fn branch(bundle: &Bundle) -> Result<String, Error> {
     current_branch(&repo_root(bundle.dir())?)?
-        .filter(|s| !matches!(s.as_str(), "main" | "master"))
-        .ok_or_else(|| Error::TaskIllegalTransition("review requires a feature branch".into()))
+        .filter(|s| !matches!(s.as_str(), "" | "main" | "master"))
+        .ok_or_else(|| Error::TaskIllegalTransition("supervision requires a feature branch".into()))
 }
 
 pub fn reviewed(
@@ -65,13 +119,19 @@ pub fn reviewed(
     }
     require_checkpoints(&state)?;
     let record = passing_verify(&bundle, &state)?;
+    let current = branch(&bundle)?;
+    if execution(&state)?.branch != current {
+        return Err(Error::TaskProofMissing(
+            "review requires the approved branch".into(),
+        ));
+    }
     let review = Review {
         task: task.into(),
         worker: worker.into(),
         reviewer: reviewer.into(),
         head: record.head.clone(),
         fingerprint: record.fingerprint.clone(),
-        branch: branch(&bundle)?,
+        branch: current,
     };
     let entry = journal("review", phase, phase, Some(task.into()), review.detail());
     state.review = Some(review);
@@ -107,6 +167,7 @@ pub(crate) fn require_review(
             && r.fingerprint == record.fingerprint
             && r.branch == current
     }) || state.verify_command != record.command
+        || execution(state)?.branch != current
     {
         return Err(Error::TaskProofMissing(format!(
             "task {task} needs independent review of the verified tree"

@@ -22,7 +22,11 @@ pub(super) enum Action {
         verify: String,
     },
     Status,
-    Supervise,
+    Supervise {
+        host: String,
+        cents: u32,
+        launch: bool,
+    },
     Run {
         host: Option<String>,
         cents: Option<u32>,
@@ -139,15 +143,11 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         return Ok(Parsed::help());
     };
     let action = match command.as_str() {
-        "supervise" | "recover" => {
+        "recover" => {
             reject_leftovers(command, &options, rest)?;
-            if command == "supervise" {
-                Action::Supervise
-            } else {
-                Action::Recover
-            }
+            Action::Recover
         }
-        "run" => {
+        "supervise" | "run" => {
             let host = take_one(&mut options, "--host");
             let cents = take_one(&mut options, "--budget-cents")
                 .map(|s| {
@@ -157,10 +157,18 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                 .transpose()?;
             let launch = take_flag(&mut options, "--launch-agent");
             reject_leftovers(command, &options, rest)?;
-            Action::Run {
-                host,
-                cents,
-                launch,
+            if command == "supervise" {
+                Action::Supervise {
+                    host: host.ok_or_else(|| usage("supervise needs --host"))?,
+                    cents: cents.ok_or_else(|| usage("supervise needs --budget-cents"))?,
+                    launch,
+                }
+            } else {
+                Action::Run {
+                    host,
+                    cents,
+                    launch,
+                }
             }
         }
         "init" => {

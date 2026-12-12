@@ -10,7 +10,7 @@ use crate::task::bundle::{Bundle, repo_root};
 use crate::task::fingerprint::{git, head};
 use crate::task::lifecycle::{journal, load_guarded, target};
 use crate::task::phase::Command as PhaseCommand;
-use crate::task::state::TaskStatus;
+use crate::task::state::{State, TaskStatus};
 use crate::task::{Call, Output, warn};
 
 const BUNDLES_DIR: &str = ".agent-work";
@@ -106,7 +106,7 @@ pub(crate) fn current_branch(root: &Path) -> Result<Option<String>, Error> {
     ))
 }
 
-fn git_failure(action: &str, output: &std::process::Output, hint: &str) -> Error {
+pub(super) fn git_failure(action: &str, output: &std::process::Output, hint: &str) -> Error {
     let mut text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     let out = String::from_utf8_lossy(&output.stdout);
     if !out.trim().is_empty() {
@@ -169,61 +169,29 @@ pub fn checkpoint(
                 "refusing to commit on {branch}; switch to a feature branch before checkpointing"
             )));
         }
+        Some(branch)
+            if state.supervised() && super::supervised::execution(&state)?.branch != branch =>
+        {
+            return Err(Error::TaskIllegalTransition(
+                "checkpoint requires the approved branch".into(),
+            ));
+        }
         Some(_) => {}
     }
 
-    let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
-    add.extend(relative.iter().map(String::as_str));
-    let added = git(&root, &add, None)?;
-    if !added.status.success() {
-        return Err(git_failure("add", &added, ""));
-    }
+    stage(&root, &relative)?;
     let changed = staged_changes(&root, &relative)?;
     if changed {
-        let mut commit = vec![
-            "--literal-pathspecs",
-            "commit",
-            "--only",
-            "-m",
-            message.trim(),
-            "--",
-        ];
-        commit.extend(relative.iter().map(String::as_str));
-        let committed = git(&root, &commit, None)?;
-        if !committed.status.success() {
-            let hint = format!(
-                "\nthe named paths remain staged; unstage them with `git restore --staged -- {}`",
-                relative.join(" ")
-            );
-            return Err(git_failure("commit", &committed, &hint));
-        }
+        commit_index(&root, message, Some(&relative))?;
     }
     let sha = head(&root)?;
-    let mut detail = json!({ "sha": sha, "paths": relative });
-    if !changed {
-        detail["result"] = json!(NO_CHANGES);
+    Checkpoint {
+        id,
+        sha: &sha,
+        paths: &relative,
+        changed,
     }
-
-    let current = bundle.load()?;
-    let mut next = current.clone();
-    if current.supervised() {
-        next.review = None;
-        next.last_verify = None;
-    }
-    if let Some(entry) = next.tasks.iter_mut().find(|entry| entry.id == id) {
-        entry.commit = Some(sha.clone());
-    }
-    bundle.commit(
-        current.version,
-        next,
-        journal(
-            PhaseCommand::Checkpoint.name(),
-            current.phase,
-            current.phase,
-            Some(id.to_owned()),
-            detail.clone(),
-        ),
-    )?;
+    .record(&bundle, &state)?;
     let mut data = json!({ "task": id, "commit": sha, "paths": relative });
     if !changed {
         data["result"] = json!(NO_CHANGES);
@@ -238,4 +206,77 @@ pub fn checkpoint(
         text: sha,
         code: 0,
     })
+}
+
+pub(super) fn stage(root: &Path, relative: &[String]) -> Result<(), Error> {
+    let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
+    add.extend(relative.iter().map(String::as_str));
+    let added = git(root, &add, None)?;
+    if !added.status.success() {
+        return Err(git_failure("add", &added, ""));
+    }
+    Ok(())
+}
+
+pub(super) fn commit_index(
+    root: &Path,
+    message: &str,
+    only: Option<&[String]>,
+) -> Result<(), Error> {
+    let mut commit = vec!["--literal-pathspecs", "commit", "-m", message.trim()];
+    if let Some(relative) = only {
+        commit.extend(["--only", "--"]);
+        commit.extend(relative.iter().map(String::as_str));
+    }
+    let committed = git(root, &commit, None)?;
+    if !committed.status.success() {
+        let hint = only.map_or_else(String::new, |relative| {
+            format!(
+                "\nthe named paths remain staged; unstage them with `git restore --staged -- {}`",
+                relative.join(" ")
+            )
+        });
+        return Err(git_failure("commit", &committed, &hint));
+    }
+    Ok(())
+}
+
+pub(super) struct Checkpoint<'a> {
+    pub id: &'a str,
+    pub sha: &'a str,
+    pub paths: &'a [String],
+    pub changed: bool,
+}
+
+impl Checkpoint<'_> {
+    pub(super) fn record(&self, bundle: &Bundle, current: &State) -> Result<(), Error> {
+        let mut detail = json!({ "sha": self.sha, "paths": self.paths });
+        if !self.changed {
+            detail["result"] = json!(NO_CHANGES);
+        }
+
+        let mut next = current.clone();
+        if current.supervised() {
+            next.review = None;
+            next.last_verify = None;
+        }
+        let entry = next
+            .tasks
+            .iter_mut()
+            .find(|entry| entry.id == self.id)
+            .ok_or_else(|| Error::task_internal("missing checkpoint task"))?;
+        entry.commit = Some(self.sha.to_owned());
+        bundle.commit(
+            current.version,
+            next,
+            journal(
+                PhaseCommand::Checkpoint.name(),
+                current.phase,
+                current.phase,
+                Some(self.id.to_owned()),
+                detail,
+            ),
+        )?;
+        Ok(())
+    }
 }

@@ -163,6 +163,16 @@ fn push_step(state: &State, bundle: &Bundle, dir: &str) -> String {
 pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String {
     if state.supervised() {
         match state.phase {
+            Phase::AwaitingPlanApproval => {
+                let Some(terms) = &state.execution else {
+                    return "Missing execution settings. Review state.json before approving."
+                        .to_owned();
+                };
+                return format!(
+                    "Ask the user to approve plan.md, spec.md, verification and {}. Then run exuno task approve plan --bundle \"{dir}\".",
+                    terms.summary()
+                );
+            }
             Phase::Executing | Phase::Finalizing => {
                 return format!(
                     "Continue the supervised run with exuno task run --bundle \"{dir}\"."
@@ -170,7 +180,7 @@ pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String 
             }
             Phase::AwaitingPushApproval => {
                 return format!(
-                    "Request approval for the reviewed branch, then run \"exuno task approve push --bundle {dir}\"."
+                    "Request approval for the reviewed branch, then run exuno task approve push --bundle \"{dir}\"."
                 );
             }
             _ => {}

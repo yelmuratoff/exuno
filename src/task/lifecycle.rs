@@ -147,16 +147,22 @@ impl Loaded {
         match self {
             Loaded::Ready(state) => Ok(state),
             Loaded::Reverted(state) if state.supervised() => Err(Error::TaskIllegalTransition(
-                "plan.md, spec.md or the verify command changed. Ask the user to approve the updated plan.".to_owned(),
+                "The plan, spec, verification command or execution settings changed. Ask the user to approve the updated plan.".to_owned(),
             )),
             Loaded::Reverted(_) => Err(Error::TaskIllegalTransition(PLAN_CHANGED.to_owned())),
         }
     }
 }
 
-fn supervised_hash(bundle: &Bundle, state: &State, plan: &str) -> Result<String, Error> {
+pub(super) fn supervised_hash(bundle: &Bundle, state: &State, plan: &str) -> Result<String, Error> {
     let spec = fs::read_to_string(bundle.dir().join("spec.md")).map_err(Error::task_internal)?;
-    let inputs = (state.schema_version, plan, spec, &state.verify_command);
+    let inputs = (
+        state.schema_version,
+        plan,
+        spec,
+        &state.verify_command,
+        &state.execution,
+    );
     let bytes = serde_json::to_vec(&inputs).map_err(Error::task_internal)?;
     Ok(sha256_hex(&bytes))
 }
@@ -274,6 +280,12 @@ pub fn submit_plan(call: &mut Call) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
     let state = load_guarded(&bundle)?.into_ready()?;
     let to = target(&state, Command::SubmitPlan)?;
+    let mut output = phase_output("submit-plan", to);
+    if state.supervised() {
+        let terms = super::supervised::execution(&state)?;
+        output.data["execution"] = json!(terms);
+        output.text.push_str(&format!("\n{}", terms.summary()));
+    }
     let mut next = state.clone();
     next.phase = to;
     bundle.commit(
@@ -287,7 +299,7 @@ pub fn submit_plan(call: &mut Call) -> Result<Output, Error> {
             json!({}),
         ),
     )?;
-    Ok(phase_output("submit-plan", to))
+    Ok(output)
 }
 
 pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
@@ -297,6 +309,13 @@ pub fn approve_plan(call: &mut Call) -> Result<Output, Error> {
 
     let plan = bundle.dir().join("plan.md");
     let (hash, text) = if state.supervised() {
+        let terms = super::supervised::execution(&state)?;
+        if terms.branch != super::supervised::branch(&bundle)? {
+            return Err(Error::TaskIllegalTransition(format!(
+                "approve this plan on branch {}",
+                terms.branch
+            )));
+        }
         let text = fs::read_to_string(&plan).map_err(Error::task_internal)?;
         (supervised_hash(&bundle, &state, &text)?, text)
     } else {

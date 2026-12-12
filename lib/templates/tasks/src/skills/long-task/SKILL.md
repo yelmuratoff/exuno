@@ -13,7 +13,7 @@ Start with `exuno task status`. For an existing task follow **Recovery** below. 
 
 1. Confirm the goal and acceptance tests. Work in a trusted, clean checkout with a commit. Isolate unrelated edits in a separate worktree. The runner commits all task changes outside its ignored bundle.
 2. Run `exuno task init --slug <slug> --verify "<project checks>"`. Choose noninteractive checks that finish within 1200 seconds. Pass the exact directory printed by `init` as `--bundle <bundle path>` on every later call.
-3. Run `exuno task supervise --bundle <bundle path>` while still in planning. Only the CLI writes `state.json` and `journal.jsonl`.
+3. Switch to the proposed feature branch. Run `exuno task supervise --bundle <bundle path> --host claude --budget-cents <total cents>` for Claude Code. For Codex use `--host codex --budget-cents 0` only with explicit permission for uncapped subscription use. On macOS add `--launch-agent` to `supervise` for approved recovery with the installed service. Only the CLI writes `state.json` and `journal.jsonl`.
 4. Put the goal under `## Goal` in `spec.md` and describe the acceptance criteria. Prepare `plan.md` with `### Task 1: <title>`, `### Task 2: <title>` and so on. Each task needs its own files, checks and a passing project gate. Choose commit-ready titles.
 5. Run `exuno task submit-plan --bundle <bundle path>`.
 
@@ -21,14 +21,11 @@ Start with `exuno task status`. For an existing task follow **Recovery** below. 
 
 Present one plan for approval. Include the goal, tasks, verification command, feature branch, one local commit per task, independent reviews, execution host, total budget and recovery policy. Include the separate push approval. Choose the supported host that fits the user's spending limits. A Claude run needs a positive dollar cap. A Codex run needs explicit permission to use a subscription without a dollar cap. Include automatic recovery with `--launch-agent` on macOS when the user has authorized it and the recovery service is installed.
 
-Use prior approval when it covers the same plan and its costs. Ask only about missing authority or a changed plan. After approval, run `exuno task approve plan --bundle <bundle path>` and switch to the agreed feature branch before execution.
+Use prior approval when it covers the same plan and its costs. Ask only about missing authority or a changed plan. After approval, run `exuno task approve plan --bundle <bundle path>`.
 
 ## 3. Supervised execution
 
-Start the runner immediately after plan approval. Use the approved host and append `--launch-agent` for approved macOS recovery. This flag enrolls this bundle with the installed service.
-
-- Claude Code: `exuno task run --bundle <bundle path> --host claude --budget-cents <approved total cents>`
-- Codex: `exuno task run --bundle <bundle path> --host codex --budget-cents 0`. Zero means there is no dollar cap.
+After approval run `exuno task run --bundle <bundle path>` immediately. The runner uses the approved host, branch, allowance and recovery setting. Respect host permissions. If Codex reports untrusted hooks, leave trust decisions to the user in `/hooks`.
 
 The runner dispatches a fresh builder and an independent reviewer per task. It owns verification, fixes, checkpoints and the final branch review. During `executing` and `finalizing`, monitor the active process and read the journal if it reports an error. Never fill in review evidence, make commits for the runner, or take over a task because it looks small. Continue until the runner reports a waiting phase. Check the phase even when the last child exited successfully.
 
@@ -37,14 +34,14 @@ The runner dispatches a fresh builder and an independent reviewer per task. It o
 1. Confirm the whole-branch final review in `final-review.md`, the passing verification and the checkpoints. For an older schema 1 bundle complete the legacy steps below first. Only proceed from `awaiting_push_approval`.
 2. Inspect the branch, commits, diff and clean working tree. Show the user the exact revision and verification result. Respect an explicit instruction to leave the work local.
 3. In Claude Code with the shipped ask rules, run `exuno task approve push --bundle <bundle path>` exactly as written. The permission prompt supplies the approval. Otherwise ask for push approval and wait for a yes before running that command. A refusal leaves the bundle waiting. Never retry by another spelling or ask twice.
-4. Push only the approved revision after the command succeeds. If the branch or checked content changes, stop and recheck it before seeking fresh approval. Report the pushed branch and commit.
+4. Push only the approved revision after the command succeeds. Use `git push origin <approved-full-sha>:refs/heads/<approved-branch>` with the reviewed values. If the branch or checked content changes, stop and recheck it before seeking fresh approval. Report the pushed branch and commit.
 
 ## Recovery
 
 - Use the exact bundle for this session. Ignore a hook pointer to unrelated work. If the identity is unclear, inspect `exuno task status`, the goals and branch before choosing. Never guess from recency.
 - Run `exuno task resume-context --bundle <bundle path>`. Read the phase, `Next:`, spec, plan and available reports. Respect the user's existing constraints. Leave terminal bundles alone.
 - For an active supervised run, reconnect to the process if possible. If it has stopped and the runner already started once, run `exuno task run --bundle <bundle path>` with its existing allowance. A busy lock means another controller may be working. Never start a second writer or reset the budget. If the first launch has yet to happen, follow section 3.
-- For `blocked`, read the reason. Resolve recoverable issues yourself. If only the user can help, ask. Run `exuno task resume --bundle <bundle path>` only after resolving the blocker. Never expand spending limits without approval.
+- For `blocked`, read the reason. Resolve recoverable issues yourself. If only the user can help, ask. Run `exuno task resume --bundle <bundle path>` only after resolving the blocker. For an exhausted allowance, keep the task blocked and propose a higher total. Repeat `supervise` with the same host, branch and recovery setting and the revised total, then obtain fresh plan approval before `approve plan` and `run`. The runner accounts for prior spending and reported overruns before making additional funds available.
 - A changed plan requires approval of the revision before continuing. An explicit cancellation permits `exuno task abandon --bundle <bundle path> --reason "<user's request>"`. Never abandon to clear a push gate.
 - For `awaiting_push_approval`, follow section 4. A plan change or a block never approves a push.
 

@@ -88,6 +88,29 @@ pub struct Review {
     pub branch: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct ExecutionTerms {
+    pub host: String,
+    pub budget: u32,
+    pub launch: bool,
+    pub branch: String,
+}
+
+impl ExecutionTerms {
+    pub(super) fn summary(&self) -> String {
+        let budget = if self.host == "codex" {
+            "subscription without a dollar cap".to_owned()
+        } else {
+            format!("{} cents total", self.budget)
+        };
+        let recovery = if self.launch { "enabled" } else { "disabled" };
+        format!(
+            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}",
+            self.host, self.branch
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
     pub schema_version: u32,
@@ -101,6 +124,7 @@ pub struct State {
     pub current_task: Option<String>,
     pub last_verify: Option<VerifyRecord>,
     pub review: Option<Review>,
+    pub execution: Option<ExecutionTerms>,
     pub handoff_threshold_tokens: u64,
     pub nudged_for: Option<String>,
     /// The phase `resume` returns to; set only while the phase is `blocked`.
@@ -139,6 +163,7 @@ impl State {
             current_task: None,
             last_verify: None,
             review: None,
+            execution: None,
             handoff_threshold_tokens: DEFAULT_HANDOFF_THRESHOLD_TOKENS,
             nudged_for: None,
             blocked_from: None,
@@ -223,7 +248,8 @@ impl Serialize for StopHold {
 
 impl Serialize for State {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_struct("State", 16 + usize::from(self.supervised()))?;
+        let mut out =
+            serializer.serialize_struct("State", 16 + 2 * usize::from(self.supervised()))?;
         out.serialize_field("schema_version", &self.schema_version)?;
         out.serialize_field("version", &self.version)?;
         out.serialize_field("id", &self.id)?;
@@ -235,6 +261,7 @@ impl Serialize for State {
         out.serialize_field("current_task", &self.current_task)?;
         out.serialize_field("last_verify", &self.last_verify)?;
         if self.supervised() {
+            out.serialize_field("execution", &self.execution)?;
             out.serialize_field("review", &self.review.as_ref().map(Review::detail))?;
         }
         out.serialize_field("handoff_threshold_tokens", &self.handoff_threshold_tokens)?;
@@ -425,8 +452,16 @@ impl State {
         let fields = value
             .as_object()
             .ok_or_else(|| "state is not a JSON object".to_owned())?;
+        let schema_version = required(fields, "schema_version", small_unsigned)?;
+        let execution = if schema_version == SUPERVISED_SCHEMA {
+            optional(fields, "execution", |value| {
+                serde_json::from_value(value.clone()).ok()
+            })?
+        } else {
+            None
+        };
         Ok(State {
-            schema_version: required(fields, "schema_version", small_unsigned)?,
+            schema_version,
             version: required(fields, "version", Value::as_u64)?,
             id: required(fields, "id", text)?,
             slug: required(fields, "slug", text)?,
@@ -443,6 +478,7 @@ impl State {
             current_task: optional(fields, "current_task", text)?,
             last_verify: nested(fields, "last_verify", VerifyRecord::from_fields)?,
             review: nested(fields, "review", Review::from_fields)?,
+            execution,
             handoff_threshold_tokens: required(fields, "handoff_threshold_tokens", Value::as_u64)?,
             nudged_for: optional(fields, "nudged_for", text)?,
             blocked_from: optional(fields, "blocked_from", phase)?,

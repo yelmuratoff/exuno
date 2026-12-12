@@ -19,30 +19,36 @@ pub struct Reply {
     pub cents: u32,
 }
 
-pub fn run(
-    (cwd, pid_path): (&Path, &Path),
-    binary: &Path,
-    host: &str,
-    review: bool,
-    prompt: &str,
-    cents: u32,
-    timeout: u64,
-) -> Result<Reply, Error> {
-    if timeout == 0 || prompt.trim().is_empty() {
+pub struct Request<'a> {
+    pub cwd: &'a Path,
+    pub pid_path: &'a Path,
+    pub binary: &'a Path,
+    pub host: &'a str,
+    pub review: bool,
+    pub prompt: &'a str,
+    pub cents: u32,
+    pub timeout: u64,
+}
+
+pub fn run(request: Request<'_>) -> Result<Reply, Error> {
+    if request.timeout == 0 || request.prompt.trim().is_empty() {
         return Err(Error::TaskUsage(
             "an agent needs a prompt and a positive timeout".into(),
         ));
     }
-    let mut cmd = command(binary, host, review, cents)?;
-    cmd.current_dir(cwd)
+    let mut cmd = command(request.binary, request.host, request.review, request.cents)?;
+    cmd.current_dir(request.cwd)
         .env("EXUNO_TASK_CHILD", "1")
         .env_remove("CLAUDE_CODE_SESSION_ID")
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID");
-    let bytes = exchange(cmd, prompt, Duration::from_secs(timeout), pid_path, cents)?;
-    match host {
-        "claude" => claude_reply(&bytes, cents),
-        "codex" => codex_reply(&bytes),
+    exchange(cmd, &request)
+}
+
+fn parse_output(bytes: &[u8], request: &Request<'_>) -> Result<Reply, Error> {
+    match request.host {
+        "claude" => claude_reply(bytes, request.cents),
+        "codex" => codex_reply(bytes),
         _ => unreachable!("command validates the host"),
     }
 }
@@ -123,13 +129,7 @@ fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Comman
     Ok(cmd)
 }
 
-fn exchange(
-    mut cmd: Command,
-    prompt: &str,
-    timeout: Duration,
-    pid_path: &Path,
-    cents: u32,
-) -> Result<Vec<u8>, Error> {
+fn exchange(mut cmd: Command, request: &Request<'_>) -> Result<Reply, Error> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -138,11 +138,11 @@ fn exchange(
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::task_internal(format!("could not start agent: {e}")))?;
-    let result = write_beside(pid_path, child.id().to_string().as_bytes())
-        .and_then(|()| communicate(&mut child, prompt, timeout, cents));
+    let result = write_beside(request.pid_path, child.id().to_string().as_bytes())
+        .and_then(|()| communicate(&mut child, request));
     if result.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
         if !shell::end_tree(&mut child) {
             child.kill().map_err(Error::task_internal)?;
@@ -164,21 +164,71 @@ fn read_output(reader: impl Read) -> Result<Vec<u8>, Error> {
     Ok(output)
 }
 
-fn communicate(
-    child: &mut Child,
-    prompt: &str,
-    timeout: Duration,
-    cents: u32,
-) -> Result<Vec<u8>, Error> {
+fn login_required(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "authentication_error",
+        "authentication failed",
+        "failed to authenticate",
+        "invalid authentication credentials",
+        "run `codex login`",
+        "not logged in",
+        "not authenticated",
+        "login required",
+        "authentication required",
+        "please run /login",
+        "please sign in",
+        "run codex login",
+        "invalid api key",
+        "incorrect api key",
+        "invalid_api_key",
+        "401 unauthorized",
+        "status 401",
+        "api error: 401",
+        "token has expired",
+        "token expired",
+        "refresh_token_reused",
+        "failed to refresh token",
+        "could not be refreshed",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn stderr_requires_login(mut reader: impl Read) -> std::io::Result<bool> {
+    const OVERLAP: usize = 64;
+    let mut buf = [0u8; 8192];
+    let mut kept = 0;
+    loop {
+        let n = reader.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let end = kept + n;
+        if login_required(&String::from_utf8_lossy(&buf[..end])) {
+            std::io::copy(&mut reader, &mut std::io::sink())?;
+            return Ok(true);
+        }
+        kept = end.min(OVERLAP);
+        buf.copy_within(end - kept..end, 0);
+    }
+}
+
+fn communicate(child: &mut Child, request: &Request<'_>) -> Result<Reply, Error> {
     let start = Instant::now();
+    let timeout = Duration::from_secs(request.timeout);
     let mut input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
-    let prompt = prompt.to_owned();
+    let diagnostics = child.stderr.take().expect("piped stderr");
+    let prompt = request.prompt.to_owned();
     let writer = thread::Builder::new()
         .spawn(move || input.write_all(prompt.as_bytes()))
         .map_err(Error::task_internal)?;
     let reader = thread::Builder::new()
         .spawn(move || read_output(output))
+        .map_err(Error::task_internal)?;
+    let diagnostic = thread::Builder::new()
+        .spawn(move || stderr_requires_login(diagnostics))
         .map_err(Error::task_internal)?;
     while !reader.is_finished() {
         if start.elapsed() >= timeout {
@@ -190,20 +240,32 @@ fn communicate(
         .join()
         .map_err(|_| Error::task_internal("agent reader panicked"))??;
     loop {
-        if let Some(status) = child.try_wait().map_err(Error::task_internal)? {
+        if diagnostic.is_finished()
+            && writer.is_finished()
+            && let Some(status) = child.try_wait().map_err(Error::task_internal)?
+        {
+            let auth = diagnostic
+                .join()
+                .map_err(|_| Error::task_internal("agent diagnostic reader panicked"))?
+                .map_err(Error::task_internal)?;
+            let reply = parse_output(&bytes, request);
+            if matches!(
+                reply,
+                Err(Error::TaskBudgetExceeded { .. } | Error::TaskAuthentication)
+            ) {
+                return reply;
+            }
+            if auth && (!status.success() || reply.is_err()) {
+                return Err(Error::TaskAuthentication);
+            }
             if !status.success() {
-                if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| over_budget(&v, cents)) {
-                    return Err(Error::TaskBudgetExceeded);
-                }
                 return Err(Error::task_internal(format!("agent failed with {status}")));
             }
-            if writer.is_finished() {
-                writer
-                    .join()
-                    .map_err(|_| Error::task_internal("agent writer panicked"))?
-                    .map_err(Error::task_internal)?;
-                return Ok(bytes);
-            }
+            writer
+                .join()
+                .map_err(|_| Error::task_internal("agent writer panicked"))?
+                .map_err(Error::task_internal)?;
+            return reply;
         }
         if start.elapsed() >= timeout {
             return Err(Error::task_internal("agent timed out"));
@@ -242,7 +304,21 @@ fn claude_reply(bytes: &[u8], cap: u32) -> Result<Reply, Error> {
     let data: Value = serde_json::from_slice(bytes)
         .map_err(|_| Error::task_internal("invalid Claude result JSON"))?;
     if over_budget(&data, cap) {
-        return Err(Error::TaskBudgetExceeded);
+        let cents = data["total_cost_usd"]
+            .as_f64()
+            .filter(|v| *v >= 0.0)
+            .map_or(cap, |v| (v * 100.0).ceil() as u32);
+        return Err(Error::TaskBudgetExceeded { cents });
+    }
+    if data["api_error_status"] == 401
+        || data["api_error_type"] == "authentication_error"
+        || (data["is_error"] == true
+            && (data["result"].as_str().is_some_and(login_required)
+                || data["errors"].as_array().is_some_and(|errors| {
+                    errors.iter().filter_map(Value::as_str).any(login_required)
+                })))
+    {
+        return Err(Error::TaskAuthentication);
     }
     let dollars = data["total_cost_usd"]
         .as_f64()
@@ -280,6 +356,11 @@ fn codex_reply(bytes: &[u8]) -> Result<Reply, Error> {
                 message = event["item"]["text"].as_str().unwrap_or_default().into();
             }
             Some("turn.completed") => complete = true,
+            Some("turn.failed" | "error")
+                if event["error"]["status"] == 401 || login_required(&line) =>
+            {
+                return Err(Error::TaskAuthentication);
+            }
             Some("thread.started" | "turn.failed" | "error") | None => {
                 return Err(Error::task_internal(
                     "Codex returned an error or invalid thread",
@@ -388,24 +469,58 @@ mod tests {
     }
 
     #[test]
+    fn host_errors_identify_authentication_without_exposing_diagnostics() {
+        for result in [
+            claude_reply(br#"{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"private-marker"}"#, 100),
+            claude_reply(br#"{"type":"result","is_error":true,"result":"Not logged in. Please run /login private-marker"}"#, 100),
+            claude_reply(br#"{"type":"result","is_error":true,"errors":["Invalid API key private-marker"]}"#, 100),
+            codex_reply(br#"{"type":"error","message":"unexpected status 401 Unauthorized private-marker"}"#),
+            codex_reply(br#"{"type":"turn.failed","error":{"message":"refresh_token_reused private-marker"}}"#),
+        ] {
+            let Err(error) = result else { panic!("an authentication failure cannot yield a reply") };
+            assert!(matches!(error, Error::TaskAuthentication), "{error}");
+            assert!(!error.to_string().contains("private-marker"));
+        }
+        assert!(matches!(
+            claude_reply(
+                br#"{"is_error":true,"total_cost_usd":2,"result":"Invalid API key"}"#,
+                100
+            ),
+            Err(Error::TaskBudgetExceeded { .. })
+        ));
+    }
+
+    #[test]
     fn host_output_is_bounded() {
         assert!(read_output(std::io::repeat(b'x')).is_err());
+        let mut noisy = vec![b'x'; 8190];
+        noisy.extend_from_slice(b"401 Unauthorized");
+        noisy.extend_from_slice(&[b'x'; 16384]);
+        assert!(stderr_requires_login(noisy.as_slice()).unwrap());
+        assert!(!stderr_requires_login("429 Too Many Requests".as_bytes()).unwrap());
     }
 
     #[cfg(unix)]
     #[test]
     fn streams_a_large_prompt_and_stops_an_unresponsive_child() {
-        let input = "x".repeat(512 * 1024);
+        let input = serde_json::json!({
+            "type":"result", "subtype":"success", "is_error":false, "session_id":"worker-1",
+            "result":format!("Not logged in {}", "x".repeat(512 * 1024)), "total_cost_usd":0.1
+        })
+        .to_string();
         let dir = tempfile::tempdir().unwrap();
         let pid = dir.path().join("child.pid");
-        let output = exchange(
-            Command::new("/bin/cat"),
-            &input,
-            Duration::from_secs(5),
-            &pid,
-            0,
-        )
-        .unwrap();
+        let request = Request {
+            cwd: dir.path(),
+            pid_path: &pid,
+            binary: Path::new("/bin/cat"),
+            host: "claude",
+            review: false,
+            prompt: &input,
+            cents: 100,
+            timeout: 1,
+        };
+        let output = exchange(Command::new(request.binary), &request).unwrap();
         assert!(
             std::fs::read_to_string(&pid)
                 .unwrap()
@@ -413,11 +528,16 @@ mod tests {
                 .unwrap()
                 > 0
         );
-        assert_eq!(output, input.as_bytes());
+        assert_eq!(output.text.len(), 512 * 1024 + "Not logged in ".len());
+        let mut failure = Command::new("/bin/ls");
+        failure.arg(dir.path().join("Not logged in private-marker"));
+        let err = exchange(failure, &request).err().unwrap();
+        assert!(matches!(err, Error::TaskAuthentication));
+        assert!(!err.to_string().contains("private-marker"));
         let mut sleeper = Command::new("/bin/sleep");
         sleeper.arg("20");
         let now = Instant::now();
-        let err = exchange(sleeper, &input, Duration::from_millis(100), &pid, 0).unwrap_err();
+        let err = exchange(sleeper, &request).err().unwrap();
         assert!(err.to_string().contains("timed out"));
         assert!(now.elapsed() < Duration::from_secs(7));
     }

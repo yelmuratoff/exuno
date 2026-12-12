@@ -17,6 +17,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::configured("100", false)
+    }
+    fn configured(budget: &str, launch: bool) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
@@ -40,7 +43,13 @@ impl Fixture {
         )
         .unwrap();
         let fixture = Self { repo, home, bundle };
-        for args in [&["supervise"][..], &["submit-plan"], &["approve", "plan"]] {
+        let mut setup = fixture.cmd();
+        setup.args(["supervise", "--host", "claude", "--budget-cents", budget]);
+        if launch {
+            setup.arg("--launch-agent");
+        }
+        setup.assert().success();
+        for args in [&["submit-plan"][..], &["approve", "plan"]] {
             fixture.cmd().args(args).assert().success();
         }
         fixture.stub(
@@ -80,7 +89,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"id-
 
     fn run(&self) -> Command {
         let mut cmd = self.cmd();
-        cmd.args(["run", "--host", "claude", "--budget-cents", "100"]);
+        cmd.arg("run");
         cmd
     }
 
@@ -171,7 +180,6 @@ fn reapproval_requires_explicit_run_and_keeps_spending_history() {
     fs::write(f.bundle.join("plan.md"), "### Task 1: New plan\n").unwrap();
     f.cmd().arg("run").assert().failure();
     f.cmd().args(["approve", "plan"]).assert().success();
-    f.cmd().arg("run").assert().failure();
     f.stub(
         r#"case "$prompt" in
     *"Independent reviewer."*) result=APPROVED ;;
@@ -204,7 +212,7 @@ fn refuses_dirty_start_and_an_unaffordable_first_call() {
     f.repo.write("user.txt", "user");
     f.run().assert().failure();
     assert_eq!(f.repo.read("user.txt"), "user");
-    let clean = Fixture::new();
+    let clean = Fixture::configured("1", false);
     clean
         .cmd()
         .args(["run", "--host", "claude", "--budget-cents", "1"])
@@ -245,12 +253,42 @@ esac"#,
 
 #[test]
 fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() {
-    let f = Fixture::new();
+    let f = Fixture::configured("100", cfg!(target_os = "macos"));
+    let init = f
+        .repo
+        .exuno()
+        .args([
+            "task",
+            "init",
+            "--slug",
+            "other",
+            "--verify",
+            "git diff --check",
+        ])
+        .assert()
+        .success();
+    let other = PathBuf::from(String::from_utf8_lossy(&init.get_output().stdout).trim());
+    fs::write(other.join("plan.md"), "### Task 1: Competing change\n").unwrap();
+    let competing = || {
+        let mut cmd = f.repo.exuno();
+        cmd.env("HOME", f.home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", f.home.path().display()))
+            .args(["task", "--bundle"])
+            .arg(&other);
+        cmd
+    };
+    for args in [
+        &["supervise", "--host", "claude", "--budget-cents", "100"][..],
+        &["submit-plan"],
+        &["approve", "plan"],
+    ] {
+        competing().args(args).assert().success();
+    }
     f.stub(
         r#"case "$prompt" in
       *"Independent reviewer."*) result=APPROVED ;;
       *"Scope: task 1 only"*) echo one >> one.txt ;;
-      *"Scope: task 2 only"*) touch "$HOME/waiting"; sleep 2; exit 1 ;;
+      *"Scope: task 2 only"*) touch "$HOME/waiting"; while test ! -f "$HOME/release"; do sleep 0.1; done; exit 1 ;;
     esac"#,
     );
     let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_exuno"))
@@ -282,9 +320,9 @@ fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() 
     process.wait().unwrap();
     let sha = f.state()["tasks"][0]["commit"].clone();
     assert!(sha.is_string());
-    let mut job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
-    job["recover"] = Value::Bool(true);
-    fs::write(f.job(), job.to_string()).unwrap();
+    let second = competing().arg("run").assert();
+    fs::write(f.home.path().join("release"), "").unwrap();
+    second.code(4);
     f.stub(
         r#"case "$prompt" in
       *"Independent reviewer."*) result=APPROVED ;;
@@ -293,7 +331,11 @@ fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() 
     esac"#,
     );
     for _ in 0..80 {
-        f.cmd().arg("recover").assert().success();
+        if cfg!(target_os = "macos") {
+            f.cmd().arg("recover").assert().success();
+        } else {
+            f.run().assert().code(vec![0, 4]);
+        }
         if f.state()["phase"] == "awaiting_push_approval" {
             break;
         }
@@ -303,4 +345,86 @@ fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() 
     assert_eq!(f.state()["tasks"][0]["commit"], sha);
     assert_eq!(f.repo.read("one.txt"), "one\n");
     assert_eq!(f.repo.read("two.txt"), "two\n");
+}
+
+#[test]
+fn rejects_unapproved_execution_options_and_branch() {
+    let f = Fixture::new();
+    for opts in [
+        &["--host", "codex"][..],
+        &["--budget-cents", "200"],
+        &["--launch-agent"],
+    ] {
+        f.run().args(opts).assert().failure();
+    }
+    f.repo.git(&["switch", "-qc", "another"]);
+    f.run().assert().failure();
+    assert!(!f.repo.exists("one.txt"));
+}
+
+#[test]
+fn authentication_failure_never_retries() {
+    let f = Fixture::new();
+    f.stub("echo 'Not logged in · Please run /login' >&2; exit 1");
+    f.run().assert().failure();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 1);
+    assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn transient_final_review_failure_has_a_retry_budget() {
+    let f = Fixture::new();
+    f.stub(r#"case "$prompt" in
+    *"Independent reviewer."*"Scope: the complete"*) if test ! -f "$HOME/once"; then touch "$HOME/once"; exit 1; fi; result=APPROVED ;;
+    *"Independent reviewer."*) result=APPROVED ;;
+    *"Scope: task 1 only"*) echo one > one.txt ;;
+    *"Scope: task 2 only"*) echo two > two.txt ;;
+    esac"#);
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 6);
+    assert_eq!(job["restarts"], 1);
+    assert_eq!(job["remaining"], 47);
+}
+
+#[test]
+fn budget_increase_only_adds_the_approved_difference() {
+    let f = Fixture::configured("1", false);
+    f.run().assert().failure();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "101"])
+        .assert()
+        .success();
+    f.run().assert().failure();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["remaining"], 96);
+}
+
+#[test]
+fn reviewer_overrun_survives_reapproval_without_replaying_builder() {
+    let f = Fixture::configured("5", false);
+    f.stub(r#"case "$prompt" in
+    *"Independent reviewer."*) echo '{"subtype":"error_max_budget_usd","total_cost_usd":0.08}'; exit 1 ;;
+    *) echo one >> one.txt ;;
+    esac"#);
+    f.run().assert().failure();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "20"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.stub(
+        r#"case "$prompt" in
+    *"Independent reviewer."*) result=APPROVED ;;
+    *"Scope: task 2 only"*) echo two > two.txt ;;
+    *) exit 1 ;;
+    esac"#,
+    );
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 6);
+    assert_eq!(job["remaining"], 7);
 }
