@@ -28,7 +28,7 @@ tools:
 | `shared` | Inherit content from a parent project | [Workspaces](workspaces-and-profiles.md#workspaces-nested-projects) |
 | `profiles` | Extra config homes, such as work and personal | [Profiles](workspaces-and-profiles.md#profiles-separate-config-homes) |
 | `skills.hide` | Personal skills this project replaces | [Skills](skills.md#hiding-a-personal-skill) |
-| `base_skills` | `false` drops the built-in `exuno` and `memory-review` skills | [Skills](skills.md#the-built-in-exuno-skill) |
+| `base_skills` | `false` drops both built-in skills. To skip only the built-in `memory-review`, set `enabled: false` under `memory` instead | [Skills](skills.md#the-built-in-exuno-skill) |
 | `memory` | A committed store for the notes agents keep between sessions | [Project memory](#project-memory) below |
 | `tasks` | `enabled: true` ships the long-task skill, command and hooks to Claude Code and Codex | [Long tasks](tasks.md) |
 | `backup.retention` | `bounded` (default) or `preserve` | [Backups](backups-and-rollback.md#how-long-backups-are-kept) |

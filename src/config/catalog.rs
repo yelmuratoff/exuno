@@ -99,6 +99,18 @@ pub fn base_src_skills() -> Vec<String> {
 /// `lib/config.yaml`, the install-dir global config `sync.sh` reads source defaults from.
 pub const GLOBAL_CONFIG: &str = include_str!("../../lib/config.yaml");
 
+pub(crate) fn enabled_base_skills(config: Option<&str>) -> Vec<String> {
+    let config = config.unwrap_or_default();
+    if super::yaml_subset::value(config, "base_skills") == "false" {
+        return Vec::new();
+    }
+    let mut skills = base_src_skills();
+    if super::yaml_subset::value(config, "memory.enabled") == "false" {
+        skills.retain(|name| name != "memory-review");
+    }
+    skills
+}
+
 /// Every embedded engine file as its `/`-separated path below the engine root.
 pub fn engine_files() -> Vec<(String, &'static [u8])> {
     let mut files = vec![("lib/config.yaml".to_string(), GLOBAL_CONFIG.as_bytes())];

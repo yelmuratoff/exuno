@@ -279,13 +279,20 @@ pub fn setup_base_src(
     if !s.ws.is_dir(&format!("{base_src}/skills")) {
         return Ok(None);
     }
-    if config.is_some_and(|text| yaml_subset::value(text, "base_skills") == "false") {
+    let enabled = crate::config::catalog::enabled_base_skills(config);
+    if enabled.is_empty() || !s.ws.is_dir(child_src) {
         return Ok(None);
     }
-    if !s.ws.is_dir(child_src) {
-        return Ok(None);
+    let selected = format!("{OVERLAY_ROOT}/selected-base");
+    s.ws.remove(&selected)?;
+    for name in enabled {
+        let skill = format!("skills/{name}");
+        s.ws.copy(
+            &format!("{base_src}/{skill}"),
+            &format!("{selected}/{skill}"),
+        )?;
     }
-    let dir = build_source_tree(s, "base-src", &sources.clone(), &base_src, &["skills"])?;
+    let dir = build_source_tree(s, "base-src", sources, &selected, &["skills"])?;
     rewrite_sources(&s.ws, &dir, sources);
     Ok(Some(dir))
 }

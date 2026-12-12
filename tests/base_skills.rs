@@ -17,6 +17,60 @@ fn set_config(project: &Project, line: &str) {
 }
 
 #[test]
+fn disabling_memory_prunes_only_the_bundled_reviewer() {
+    let project = Project::seeded(&["--tools", "claude,codex", "--yes"]);
+    let config = project.read(".ai/exuno.yaml");
+    let roots = [".claude/skills", ".agents/skills"];
+    for root in roots {
+        assert!(project.exists(&format!("{root}/memory-review/SKILL.md")));
+    }
+    project.turn_memory_off();
+    project.exuno().arg("sync").assert().success();
+    for root in roots {
+        assert!(project.exists(&format!("{root}/exuno/SKILL.md")));
+        assert!(!project.exists(&format!("{root}/memory-review/SKILL.md")));
+        assert!(!project.exists(&format!("{root}/memory-review/references/review-prompt.md")));
+    }
+    project
+        .exuno()
+        .args(["skills", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("memory-review").not());
+    project.exuno().arg("check").assert().success();
+    project.write(".ai/exuno.yaml", &config);
+    project.exuno().arg("sync").assert().success();
+    for root in roots {
+        assert!(project.exists(&format!("{root}/memory-review/SKILL.md")));
+    }
+}
+
+#[test]
+fn omitting_memory_keeps_the_bundled_reviewer() {
+    let project = Project::empty();
+    project.write(".ai/src/AGENTS.md", "# Agent\n");
+    project.write(".ai/exuno.yaml", "tools:\n  enabled: [claude]\n");
+    project.exuno().arg("sync").assert().success();
+    assert!(project.exists(".claude/skills/memory-review/SKILL.md"));
+}
+
+#[test]
+fn disabling_memory_preserves_the_projects_own_reviewer() {
+    let project = synced_project();
+    project.turn_memory_off();
+    let skill = "---\nname: memory-review\ndescription: Project reviewer\n---\n";
+    project.write(".ai/src/skills/meta/memory-review/SKILL.md", skill);
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read(".claude/skills/memory-review/SKILL.md"), skill);
+    project
+        .exuno()
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("memory-review/ — replaces the bundled skill").not());
+}
+
+#[test]
 fn base_skills_the_exuno_skill_reaches_outputs_without_living_in_ai_src() {
     let project = synced_project();
     assert!(!project.join(".ai/src/skills/exuno").exists());
