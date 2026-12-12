@@ -161,6 +161,21 @@ fn push_step(state: &State, bundle: &Bundle, dir: &str) -> String {
 }
 
 pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String {
+    if state.supervised() {
+        match state.phase {
+            Phase::Executing | Phase::Finalizing => {
+                return format!(
+                    "Continue the supervised run with exuno task run --bundle \"{dir}\"."
+                );
+            }
+            Phase::AwaitingPushApproval => {
+                return format!(
+                    "Request approval for the reviewed branch, then run \"exuno task approve push --bundle {dir}\"."
+                );
+            }
+            _ => {}
+        }
+    }
     if matches!(state.phase, Phase::Executing | Phase::AwaitingPushApproval)
         && let Some(step) = uncommitted_done(state)
     {
@@ -179,7 +194,7 @@ pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String 
             ),
             None => "Run \"exuno task next\".".to_owned(),
         },
-        Phase::AwaitingPushApproval => push_step(state, bundle, dir),
+        Phase::Finalizing | Phase::AwaitingPushApproval => push_step(state, bundle, dir),
         Phase::Blocked => {
             let reason = blocked_reason(bundle);
             format!("Blocked: {reason}. Resolve it with the user, then run \"exuno task resume\".")

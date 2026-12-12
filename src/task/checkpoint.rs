@@ -96,7 +96,7 @@ fn staged_changes(root: &Path, paths: &[String]) -> Result<bool, Error> {
     }
 }
 
-fn current_branch(root: &Path) -> Result<Option<String>, Error> {
+pub(crate) fn current_branch(root: &Path) -> Result<Option<String>, Error> {
     let output = git(root, &["symbolic-ref", "-q", "--short", "HEAD"], None)?;
     if !output.status.success() {
         return Ok(None);
@@ -131,6 +131,11 @@ pub fn checkpoint(
     let bundle = Bundle::resolve(call)?;
     let state = load_guarded(&bundle)?.into_ready()?;
     target(&state, PhaseCommand::Checkpoint)?;
+    if state.supervised() && state.phase == super::state::Phase::AwaitingPushApproval {
+        return Err(Error::TaskIllegalTransition(
+            "the branch has already been finalized".to_owned(),
+        ));
+    }
     let Some(task) = state.tasks.iter().find(|task| task.id == id) else {
         return Err(Error::TaskUsage(format!("no task {id} in this bundle")));
     };
@@ -201,6 +206,10 @@ pub fn checkpoint(
 
     let current = bundle.load()?;
     let mut next = current.clone();
+    if current.supervised() {
+        next.review = None;
+        next.last_verify = None;
+    }
     if let Some(entry) = next.tasks.iter_mut().find(|entry| entry.id == id) {
         entry.commit = Some(sha.clone());
     }

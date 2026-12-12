@@ -22,6 +22,13 @@ pub(super) enum Action {
         verify: String,
     },
     Status,
+    Supervise,
+    Run {
+        host: Option<String>,
+        cents: Option<u32>,
+        launch: bool,
+    },
+    Recover,
     SubmitPlan,
     ApprovePlan,
     ApprovePush,
@@ -71,6 +78,8 @@ fn arity(name: &str) -> Arity {
     match name {
         "--paths" => Arity::Many,
         "--bundle"
+        | "--host"
+        | "--budget-cents"
         | "--cwd"
         | "--slug"
         | "--verify"
@@ -130,6 +139,30 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
         return Ok(Parsed::help());
     };
     let action = match command.as_str() {
+        "supervise" | "recover" => {
+            reject_leftovers(command, &options, rest)?;
+            if command == "supervise" {
+                Action::Supervise
+            } else {
+                Action::Recover
+            }
+        }
+        "run" => {
+            let host = take_one(&mut options, "--host");
+            let cents = take_one(&mut options, "--budget-cents")
+                .map(|s| {
+                    s.parse()
+                        .map_err(|_| usage("--budget-cents requires a nonnegative integer"))
+                })
+                .transpose()?;
+            let launch = take_flag(&mut options, "--launch-agent");
+            reject_leftovers(command, &options, rest)?;
+            Action::Run {
+                host,
+                cents,
+                launch,
+            }
+        }
         "init" => {
             let slug = take_one(&mut options, "--slug");
             let verify = take_one(&mut options, "--verify");

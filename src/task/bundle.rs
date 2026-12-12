@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::paths::DiskText;
 use crate::task::Call;
 use crate::task::clock;
-use crate::task::state::{JournalEntry, SCHEMA_VERSION, State};
+use crate::task::state::{JournalEntry, SCHEMA_VERSION, SUPERVISED_SCHEMA, State};
 
 const LOCK_BUDGET: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(10);
@@ -175,11 +175,13 @@ impl Bundle {
                 reason: err.to_string(),
             })?;
         match value.get("schema_version").and_then(|v| v.as_u64()) {
-            Some(found) if found != u64::from(SCHEMA_VERSION) => {
+            Some(found)
+                if ![u64::from(SCHEMA_VERSION), u64::from(SUPERVISED_SCHEMA)].contains(&found) =>
+            {
                 return Err(Error::TaskUnsupportedSchema {
                     path: path.disk_text(),
                     found,
-                    supported: SCHEMA_VERSION,
+                    supported: SUPERVISED_SCHEMA,
                 });
             }
             _ => {}
@@ -442,7 +444,7 @@ mod tests {
         assert_eq!(err.exit_code(), 1);
         let message = err.to_string();
         assert!(message.contains("99"), "{message}");
-        assert!(message.contains("supported 1"), "{message}");
+        assert!(message.contains("supported 2"), "{message}");
     }
 
     #[test]

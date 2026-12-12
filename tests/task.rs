@@ -3257,6 +3257,191 @@ fn silent(output: &Output, case: &str) {
 const FIRST_STEP: &str = "Continue task 1: implement it, run \"exuno task verify\", then \"exuno task done 1\" and \"exuno task checkpoint\".";
 
 #[test]
+fn supervised_approval_binds_spec_and_verification_command() {
+    let repo = temp_repo();
+    let dir = bundle(&repo, "inputs");
+    let state_path = dir.join("state.json");
+    let state = || read_json(&state_path);
+    let ok = |args: &[&str]| {
+        let out = run(&dir, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    ok(&["supervise"]);
+    ok(&["submit-plan"]);
+    ok(&["approve", "plan"]);
+    let initial = state()["plan_hash"].clone();
+    fs::write(dir.join("spec.md"), "Updated scope").unwrap();
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    assert_eq!(state()["phase"], "awaiting_plan_approval");
+    ok(&["approve", "plan"]);
+    let revised = state()["plan_hash"].clone();
+    assert_ne!(initial, revised);
+    let mut changed = state();
+    changed["verify_command"] = Value::from("echo changed");
+    fs::write(&state_path, changed.to_string()).unwrap();
+    assert_eq!(run(&dir, &["verify"]).status.code(), Some(3));
+    assert_eq!(state()["phase"], "awaiting_plan_approval");
+    assert!(!dir.join("verify").exists());
+    ok(&["approve", "plan"]);
+    assert_ne!(state()["plan_hash"], revised);
+    ok(&["next"]);
+}
+
+#[test]
+fn supervised_reapproval_invalidates_review_and_next_requires_checkpoint() {
+    use exuno::task::{Call, supervised};
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "reapproval");
+    let mut call = Call {
+        cwd: repo.path(),
+        bundle: Some(&dir),
+        warn: &mut Vec::new(),
+    };
+    let ok = |args: &[&str]| {
+        let out = run(&dir, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    ok(&["supervise"]);
+    ok(&["submit-plan"]);
+    ok(&["approve", "plan"]);
+    ok(&["next"]);
+    repo.write("README.md", "new\n");
+    ok(&["verify"]);
+    supervised::reviewed(&mut call, "1", "worker", "reviewer").unwrap();
+    fs::write(dir.join("plan.md"), format!("{THREE}\nRevised\n")).unwrap();
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(3));
+    ok(&["approve", "plan"]);
+    ok(&["verify"]);
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(5));
+    supervised::reviewed(&mut call, "1", "worker", "another").unwrap();
+    ok(&["done", "1"]);
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(5));
+    ok(&[
+        "checkpoint",
+        "--task",
+        "1",
+        "--message",
+        "Initial",
+        "--paths",
+        "README.md",
+    ]);
+    ok(&["next"]);
+}
+
+#[test]
+fn supervised_review_covers_the_exact_branch_task_and_tree() {
+    use exuno::task::{Call, supervised};
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "supervised");
+    let mut call = Call {
+        cwd: repo.path(),
+        bundle: Some(&dir),
+        warn: &mut Vec::new(),
+    };
+    let state = || read_json(&dir.join("state.json"));
+    let ok = |args: &[&str]| {
+        let out = run(&dir, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    };
+    fs::write(dir.join("plan.md"), "### Task 1: Initial\n").unwrap();
+    ok(&["supervise"]);
+    assert_eq!(state()["schema_version"], 2);
+    ok(&["submit-plan"]);
+    ok(&["approve", "plan"]);
+    ok(&["next"]);
+    assert_eq!(run(&dir, &["supervise"]).status.code(), Some(3));
+    repo.write("README.md", "new\n");
+    ok(&["verify"]);
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(5));
+    assert!(supervised::reviewed(&mut call, "1", "same", "same").is_err());
+    assert!(supervised::reviewed(&mut call, "final", "worker", "reviewer").is_err());
+    supervised::reviewed(&mut call, "1", "worker", "reviewer").unwrap();
+    repo.write("README.md", "changed again\n");
+    ok(&["verify"]);
+    assert_eq!(run(&dir, &["done", "1"]).status.code(), Some(5));
+    supervised::reviewed(&mut call, "1", "worker", "another").unwrap();
+    assert!(run_as(&dir, "owner", &["done", "1"]).status.success());
+    assert_eq!(state()["phase"], "finalizing");
+    assert!(stdout(&stop_as(&repo, "owner", &[])).contains("still finalizing"));
+    assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
+    ok(&["block", "--reason", "pending"]);
+    assert!(stdout(&stop_as(&repo, "owner", &[])).is_empty());
+    assert!(stdout(&hook(&repo, &["pre-push"])).contains("blocked during finalization"));
+    ok(&["resume"]);
+    assert_eq!(state()["phase"], "finalizing");
+    assert!(supervised::finalize(&mut call).is_err());
+    ok(&[
+        "checkpoint",
+        "--task",
+        "1",
+        "--message",
+        "Initial",
+        "--paths",
+        "README.md",
+    ]);
+    ok(&["verify"]);
+    assert!(supervised::finalize(&mut call).is_err());
+    supervised::reviewed(&mut call, "final", "worker", "fresh").unwrap();
+    supervised::finalize(&mut call).unwrap();
+    assert_eq!(state()["phase"], "awaiting_push_approval");
+    repo.git(&["switch", "-c", "wrong-branch"]);
+    assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(5));
+    repo.git(&["switch", "feature"]);
+    fs::write(dir.join("plan.md"), "### Task 1: Initial\n\nRevised\n").unwrap();
+    assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
+    assert_eq!(state()["phase"], "awaiting_plan_approval");
+    assert!(state()["review"].is_null());
+    assert!(state()["last_verify"].is_null());
+    ok(&["approve", "plan"]);
+    assert_eq!(state()["phase"], "finalizing");
+    ok(&["verify"]);
+    supervised::reviewed(&mut call, "final", "worker", "last").unwrap();
+    supervised::finalize(&mut call).unwrap();
+    fs::write(dir.join("spec.md"), "Updated scope").unwrap();
+    assert_eq!(run(&dir, &["approve", "push"]).status.code(), Some(3));
+    assert_eq!(state()["phase"], "awaiting_plan_approval");
+    ok(&["approve", "plan"]);
+    ok(&["verify"]);
+    supervised::reviewed(&mut call, "final", "worker", "updated").unwrap();
+    supervised::finalize(&mut call).unwrap();
+    ok(&["approve", "push"]);
+    assert_eq!(state()["phase"], "done");
+}
+
+#[test]
+fn session_start_chooses_the_owner_even_when_another_bundle_is_newer() {
+    let repo = temp_repo();
+    let first = owned_bundle(&repo, "first", "owner-a");
+    let mut unrelated = payload("claude-session-start", repo.path());
+    unrelated["session_id"] = Value::from("unrelated");
+    unrelated["source"] = Value::from("compact");
+    silent(&host_hook("claude", &unrelated.to_string()), "unrelated");
+    let second = owned_bundle(&repo, "second", "owner-b");
+    for host in ["claude", "codex"] {
+        for source in ["compact", "startup", "resume", "clear"] {
+            let mut event = payload(&format!("{host}-session-start"), repo.path());
+            event["source"] = Value::from(source);
+            event["session_id"] = Value::from("owner-a");
+            let answer = response(&host_hook(host, &event.to_string()));
+            let text = answer["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap();
+            assert!(
+                text.contains(&common::canonical_engine_path(&first)),
+                "{text}"
+            );
+            assert!(!text.contains(&common::canonical_engine_path(&second)));
+            event["session_id"] = Value::from("unrelated");
+            silent(&host_hook(host, &event.to_string()), "unrelated");
+        }
+    }
+}
+
+#[test]
 fn host_hook_session_start_wraps_the_engine_text_for_both_hosts() {
     let repo = temp_repo();
     let _dir = verified_bundle(&repo, "hostsession", PASS);

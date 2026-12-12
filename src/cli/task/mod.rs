@@ -26,6 +26,9 @@ pub const HELP: Help = Help {
     tagline: "carry a planned agent task across context resets",
     synopsis: &[
         "task init --slug <slug> --verify <command>",
+        "task supervise --bundle <dir>",
+        "task run --bundle <dir> [--host claude|codex --budget-cents <n>] [--launch-agent]",
+        "task recover",
         "task status",
         "task submit-plan",
         "task approve plan|push",
@@ -44,7 +47,8 @@ pub const HELP: Help = Help {
         "task hook stop [--transcript <file>] [--session <id>] [--background-agents <n>]",
     ],
     description: &[
-        "Owns state.json in a .agent-work/<bundle>/ directory and moves the\ntask's phase only through these commands: planning,\nawaiting_plan_approval, executing, awaiting_push_approval, done, with\nblocked and abandoned beside them.",
+        "Owns state.json in a .agent-work/<bundle>/ directory. A supervised\ntask enters finalizing after execution. Only a verified, independently\nreviewed branch can then enter awaiting_push_approval.",
+        "Use supervise before submit-plan. On a clean branch after approval,\nrun takes a positive total budget in cents for Claude. Codex requires\n0 and a subscription without a dollar cap. On macOS, --launch-agent\nenrolls the job for an installed service that calls task recover.",
         "verify runs the bundle's verify command and exits with its status.\ndone needs a passing verify on the unchanged working tree. The hook\ncommands print text for a host hook and exit 0 whatever they find.",
         "hook claude and hook codex read the host's hook payload on stdin and\nprint that host's response JSON, or nothing. They exit 0 whatever the\npayload holds.",
     ],
@@ -129,8 +133,27 @@ pub fn run(
         bundle: parsed.bundle.as_deref(),
         warn: err,
     };
+    let child = (env.var)("EXUNO_TASK_CHILD").as_deref() == Some("1");
+    if child
+        && !matches!(
+            parsed.action,
+            Action::Status | Action::ResumeContext | Action::HookPrePush
+        )
+    {
+        return Err(Error::TaskUsage(
+            "a supervised child cannot control a task".into(),
+        ));
+    }
     let claiming = claims(&parsed.action);
-    let output = execute(parsed.action, &mut call)?;
+    let output = match parsed.action {
+        Action::Run {
+            host,
+            cents,
+            launch,
+        } => task::runner::run(&mut call, env, host, cents, launch)?,
+        Action::Recover => task::runner::recover(env, call.warn)?,
+        action => execute(action, &mut call)?,
+    };
     if claiming && let Err(error) = lifecycle::claim(&mut call, &host_sessions(env.var)) {
         task::warn(
             call.warn,
@@ -170,6 +193,12 @@ fn host_hook(
     };
     if bytes.len() > PAYLOAD_LIMIT {
         task::warn(err, "exuno task hook: the payload is larger than 8 MiB");
+        return Ok(0);
+    }
+    if (env.var)("EXUNO_TASK_CHILD").as_deref() == Some("1")
+        && serde_json::from_slice::<serde_json::Value>(&bytes)
+            .is_ok_and(|v| matches!(v["hook_event_name"].as_str(), Some("Stop" | "SessionStart")))
+    {
         return Ok(0);
     }
     if let Some(response) = host::respond(host, &bytes, env.home, err) {
@@ -214,6 +243,8 @@ fn claims(action: &Action) -> bool {
 fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
     match action {
         Action::Help => unreachable!("run prints the help before it executes anything"),
+        Action::Supervise => task::supervised::enable(call),
+        Action::Run { .. } | Action::Recover => unreachable!("run handles the process environment"),
         Action::Init { slug, verify } => lifecycle::init(call, &slug, &verify),
         Action::Status => lifecycle::status(call),
         Action::SubmitPlan => lifecycle::submit_plan(call),

@@ -28,6 +28,8 @@ pub enum Error {
     Config(String),
     #[error("internal error: {0}")]
     TaskInternal(String),
+    #[error("Claude exceeded the reserved budget")]
+    TaskBudgetExceeded,
     #[error("usage: {0}")]
     TaskUsage(String),
     #[error("illegal transition: {0}")]
@@ -69,6 +71,7 @@ impl Error {
             | Self::UnsafeOutput { .. }
             | Self::Config(_)
             | Self::TaskInternal(_)
+            | Self::TaskBudgetExceeded
             | Self::TaskCorruptState { .. }
             | Self::TaskUnsupportedSchema { .. } => 1,
             Self::TaskUsage(_) => 2,

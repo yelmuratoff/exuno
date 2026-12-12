@@ -68,6 +68,7 @@ fn step(phase: Phase, cmd: Command) -> Option<Move> {
         (Phase::Planning, Command::SubmitPlan) => Some(Move::To(Phase::AwaitingPlanApproval)),
         (Phase::AwaitingPlanApproval, Command::ApprovePlan) => Some(Move::To(Phase::Executing)),
         (Phase::Executing, Command::Next | Command::Verify | Command::Done) => Some(Move::Stay),
+        (Phase::Finalizing, Command::Verify | Command::Checkpoint) => Some(Move::Stay),
         (Phase::Executing | Phase::AwaitingPushApproval, Command::Checkpoint) => Some(Move::Stay),
         (Phase::AwaitingPushApproval, Command::ApprovePush) => Some(Move::To(Phase::Done)),
         (_, Command::Block | Command::Abandon) if phase.is_terminal() => None,

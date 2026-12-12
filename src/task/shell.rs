@@ -7,6 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use crate::engine::staging::write_beside;
 use crate::error::Error;
 
 const TIMEOUT_EXIT: i32 = 124;
@@ -28,8 +29,23 @@ pub fn run(
     timeout: Duration,
     warn: &mut dyn Write,
 ) -> Result<i32, Error> {
+    tracked(command, dir, log, timeout, warn, None)
+}
+
+pub(super) fn tracked(
+    command: &str,
+    dir: &Path,
+    log: File,
+    timeout: Duration,
+    warn: &mut dyn Write,
+    pid_path: Option<&Path>,
+) -> Result<i32, Error> {
     let mut child = spawn(command, dir, log)?;
-    if let Some(status) = wait_within(&mut child, timeout).map_err(Error::task_internal)? {
+    let result = pid_path
+        .map(|path| write_beside(path, child.id().to_string().as_bytes()))
+        .transpose()
+        .and_then(|_| wait_within(&mut child, timeout).map_err(Error::task_internal));
+    if let Ok(Some(status)) = result {
         return Ok(status_code(status));
     }
     if !end_tree(&mut child) {
@@ -37,10 +53,10 @@ pub fn run(
             warn,
             "warning: could not signal the verify process group; killing the child process only",
         );
-        let _ = child.kill();
+        child.kill().map_err(Error::task_internal)?;
     }
     child.wait().map_err(Error::task_internal)?;
-    Ok(TIMEOUT_EXIT)
+    result.map(|_| TIMEOUT_EXIT)
 }
 
 fn wait_within(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
@@ -74,7 +90,7 @@ fn spawn(command: &str, dir: &Path, log: File) -> Result<Child, Error> {
 }
 
 #[cfg(unix)]
-fn end_tree(child: &mut Child) -> bool {
+pub(super) fn end_tree(child: &mut Child) -> bool {
     let pgid = child.id();
     let exited =
         signal_group("TERM", pgid) && matches!(wait_within(child, KILL_GRACE), Ok(Some(_)));
@@ -118,7 +134,7 @@ fn spawn(command: &str, dir: &Path, log: File) -> Result<Child, Error> {
 }
 
 #[cfg(windows)]
-fn end_tree(child: &mut Child) -> bool {
+pub(super) fn end_tree(child: &mut Child) -> bool {
     // `/T` also ends every process whose parent id leads back to the pid; without `/F` taskkill only asks a window to close.
     let delivered = Command::new("taskkill")
         .args(tree_kill_args(child.id()))
@@ -224,6 +240,38 @@ mod tests {
         let text = std::fs::read_to_string(&log_path).unwrap();
         assert!(text.contains("out") && text.contains("err"), "{text}");
         assert!(warned.is_empty());
+    }
+
+    #[test]
+    fn tracked_records_the_verify_process_and_stops_on_a_failed_pid_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("runner.pid");
+        let run = |command: &str, path: &Path| {
+            tracked(
+                command,
+                dir.path(),
+                File::create(dir.path().join("log")).unwrap(),
+                Duration::from_secs(30),
+                &mut Vec::new(),
+                Some(path),
+            )
+        };
+        assert_eq!(run("exit 7", &pid).unwrap(), 7);
+        assert!(
+            std::fs::read_to_string(&pid)
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+                > 1
+        );
+        let wait = if cfg!(windows) {
+            "ping -n 6 127.0.0.1 > NUL"
+        } else {
+            "sleep 5"
+        };
+        let started = Instant::now();
+        assert!(run(wait, dir.path()).is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

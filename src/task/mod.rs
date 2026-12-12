@@ -5,6 +5,7 @@ use std::path::Path;
 
 pub mod bundle;
 pub mod checkpoint;
+mod child;
 pub mod clock;
 pub mod fingerprint;
 pub mod hook;
@@ -14,8 +15,10 @@ pub mod phase;
 pub mod plan;
 pub mod push;
 pub mod resume;
+pub mod runner;
 pub mod shell;
 pub mod state;
+pub mod supervised;
 pub mod transcript;
 pub mod verify;
 

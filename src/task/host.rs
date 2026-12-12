@@ -155,7 +155,12 @@ pub fn respond(
     };
     match event {
         Event::SessionStart { source } => {
-            let text = hook::session_start(&mut call, Some(source)).text;
+            let text = hook::session_start_for(
+                &mut call,
+                Some(source),
+                text_field(&payload, "session_id"),
+            )
+            .text;
             (!text.is_empty()).then(|| {
                 json!({
                     "hookSpecificOutput": {
