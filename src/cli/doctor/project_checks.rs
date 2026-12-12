@@ -184,15 +184,7 @@ impl Doctor<'_> {
                 style.dim("(not synced — move it up)")
             ))?;
         }
-        let base_skills = self
-            .config
-            .as_deref()
-            .is_none_or(|config| yaml_subset::value(config, "base_skills") != "false");
-        let inherited = if base_skills {
-            catalog::base_src_skills()
-        } else {
-            Vec::new()
-        };
+        let inherited = catalog::enabled_base_skills(self.config.as_deref());
         let empty = tree.empty_categories_besides(&inherited);
         for rel in &empty {
             self.advise(&format!(

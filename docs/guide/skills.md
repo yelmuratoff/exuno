@@ -58,7 +58,9 @@ A second built-in skill, `memory-review`, ships the same way. It teaches the age
 
 To add to it and still get updates, create a folder named `exuno` without a `SKILL.md`, at `.ai/src/skills/exuno/` or inside any category. Its files join the engine's, and a file at the same path as one of the engine's replaces it. A `SKILL.append.md` there is appended to the engine's `SKILL.md` during sync, so the agent learns about your additions; it never reaches a tool as a separate file. The same works for a skill that a `shared:` parent provides.
 
-To replace it completely, put your own `SKILL.md` in that folder. A project copy with its own `SKILL.md` always wins, and engine updates stop reaching it. To drop the built-in skills altogether, set `base_skills: false` in `.ai/exuno.yaml`.
+To replace it completely, put your own `SKILL.md` in that folder. A project copy with its own `SKILL.md` always wins, and engine updates stop reaching it. To drop both built-in skills, set `base_skills: false` in `.ai/exuno.yaml`.
+
+To keep `exuno` and skip the built-in `memory-review`, set `enabled: false` under `memory` in `.ai/exuno.yaml` and run `exuno sync`. If you omit the setting, both skills remain available by default. A `memory-review` skill supplied by your project or a shared parent still syncs.
 
 Projects created before the skill moved into the binary have their own copy, which hides the engine's. `exuno migrate` reports it, and `exuno migrate --apply` removes the copy if you haven't edited it. An edited copy stays, since it's a deliberate override.
 
