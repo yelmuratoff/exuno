@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use include_dir::File;
 
+use crate::engine::mcp_overlay;
 use crate::engine::session::Session;
 use crate::output::style::Style;
 use crate::paths::{self, ENGINE_ROOT};
@@ -37,7 +38,7 @@ pub fn find_new_override(
         let is_match = entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with(&prefix));
+            .is_some_and(|name| name.starts_with(&prefix) && name != mcp_overlay::FILE);
         if is_match && entry.path().is_file() {
             matches.push(entry.path());
         }
@@ -169,7 +170,10 @@ pub fn resolve_source(s: &mut Session, tool: &Tool, resource: &str) -> Option<St
             s.ws.glob(&override_dir)
                 .into_iter()
                 .map(|name| format!("{override_dir}/{name}"))
-                .find(|path| paths::leaf(path).starts_with(&prefix) && s.ws.is_file(path));
+                .find(|path| {
+                    let leaf = paths::leaf(path);
+                    leaf.starts_with(&prefix) && leaf != mcp_overlay::FILE && s.ws.is_file(path)
+                });
         if found.is_some() {
             return found;
         }

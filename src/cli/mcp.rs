@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::{mcp_merge, put};
 use crate::Error;
 use crate::config::{mcp_catalog, names, payload, tool::Tool, yaml_subset};
-use crate::engine::staging;
+use crate::engine::{mcp_overlay, staging};
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
 use crate::paths;
@@ -358,11 +358,9 @@ impl McpUse<'_> {
         }
         for entry in std::fs::read_dir(override_dir).map_err(|e| Error::io(override_dir, e))? {
             let entry = entry.map_err(|e| Error::io(override_dir, e))?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("mcp.") && name != "mcp.json")
-            {
+            if entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("mcp.") && name != "mcp.json" && name != mcp_overlay::FILE
+            }) {
                 return Ok(Some("Per-tool MCP source is ambiguous"));
             }
         }

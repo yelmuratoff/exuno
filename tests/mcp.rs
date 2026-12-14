@@ -358,6 +358,40 @@ fn use_merge_requires_explicit_replacement_and_refuses_ambiguous_sources() {
 }
 
 #[test]
+fn use_merge_extends_the_per_tool_source_beside_an_mcp_overlay() {
+    let project = Project::empty();
+    project.write(".ai/exuno.yaml", "tools:\n  enabled: [claude]\n");
+    project.write("catalog/alpha/manifest.json", &manifest("alpha", "First"));
+    project.write(
+        ".ai/src/tools/claude/mcp.json",
+        "{\"mcpServers\":{\"existing\":{\"command\":\"old\"}}}\n",
+    );
+    let overlay = "{\"mcpServers\":{\"existing\":{\"args\":[\"-q\"]}}}\n";
+    project.write(".ai/src/tools/claude/mcp.overlay.json", overlay);
+
+    project
+        .exuno()
+        .args([
+            "mcp",
+            "use",
+            "alpha",
+            "--tool",
+            "claude",
+            "--library",
+            "catalog",
+            "--merge",
+            "--apply",
+        ])
+        .assert()
+        .success();
+
+    let merged: serde_json::Value =
+        serde_json::from_str(&project.read(".ai/src/tools/claude/mcp.json")).unwrap();
+    assert_eq!(merged["mcpServers"]["alpha"]["command"], "never-run");
+    assert_eq!(project.read(".ai/src/tools/claude/mcp.overlay.json"), overlay);
+}
+
+#[test]
 fn use_merge_refuses_a_live_or_stale_lock_without_writing() {
     let project = Project::empty();
     project.write(".ai/exuno.yaml", "tools:\n  enabled: [claude]\n");

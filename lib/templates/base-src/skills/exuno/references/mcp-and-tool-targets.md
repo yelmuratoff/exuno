@@ -19,6 +19,8 @@ One shared `.ai/src/mcp.json` reaches every compatible enabled tool, so you defi
 
 When one tool needs a different server map, `.ai/src/tools/<tool>/mcp.json` shadows the shared file for that tool only. `exuno customize <tool> mcp` scaffolds it when the target ships a copyable base. `exuno mcp use --merge --apply` extends only a regular per-tool `mcp.json`; use `--replace <id>` to replace the selected ID explicitly.
 
+When a tool needs only a few servers more, fewer, or changed, put the difference in `.ai/src/tools/<tool>/mcp.overlay.json` and keep the shared file as the one source. Sync applies it as a JSON Merge Patch (RFC 7396) over the source the tool would use otherwise: a new ID adds a server, fields under an existing ID change only those fields (`{"hound": {"disabled_tools": ["version"]}}`), and `null` drops a server or a field. A tool with `targets.mcp.enabled: false` ignores its overlay, so a `post_sync` registration script has to apply it itself.
+
 Where the shared file lands decides whether a server is live, so check the host before assuming:
 
 - **Claude Code** reads `.mcp.json` at _project_ scope only — the file beside the project's `.git`. A `$HOME` sync therefore writes a `~/.mcp.json` Claude never opens; user-scope servers live in `<config-dir>/.claude.json`, which only the `claude mcp` CLI writes. For a global home, set `targets.mcp.enabled: false` in the Claude tool YAML and register servers through a `post_sync` hook that drives `claude mcp add` from the same source; `claude mcp list` confirms the result. `post_sync` runs only with the out-of-repo consent Exuno requires — export `EXUNO_ALLOW_POST_SYNC=true` from the shell rc.
