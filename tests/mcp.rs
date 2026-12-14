@@ -388,7 +388,10 @@ fn use_merge_extends_the_per_tool_source_beside_an_mcp_overlay() {
     let merged: serde_json::Value =
         serde_json::from_str(&project.read(".ai/src/tools/claude/mcp.json")).unwrap();
     assert_eq!(merged["mcpServers"]["alpha"]["command"], "never-run");
-    assert_eq!(project.read(".ai/src/tools/claude/mcp.overlay.json"), overlay);
+    assert_eq!(
+        project.read(".ai/src/tools/claude/mcp.overlay.json"),
+        overlay
+    );
 }
 
 #[test]
