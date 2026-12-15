@@ -497,6 +497,7 @@ pub enum Conversion {
     AgentAmazonqJson,
     AgentOpencodeMd,
     AgentKiroMd,
+    AgentAntigravityMd,
 }
 
 impl Conversion {
@@ -504,7 +505,7 @@ impl Conversion {
         match self {
             Self::CommandToml | Self::AgentToml => ".toml",
             Self::AgentAmazonqJson => ".json",
-            Self::AgentOpencodeMd | Self::AgentKiroMd => ".md",
+            Self::AgentOpencodeMd | Self::AgentKiroMd | Self::AgentAntigravityMd => ".md",
         }
     }
 
@@ -515,6 +516,7 @@ impl Conversion {
             Self::AgentAmazonqJson => "agent md→json",
             Self::AgentOpencodeMd => "agent md→opencode md",
             Self::AgentKiroMd => "agent md→kiro md",
+            Self::AgentAntigravityMd => "agent md→antigravity md",
         }
     }
 
@@ -525,6 +527,7 @@ impl Conversion {
             Self::AgentAmazonqJson => ("agent", "md→amazonq json"),
             Self::AgentOpencodeMd => ("agent", "md→opencode md"),
             Self::AgentKiroMd => ("agent", "md→kiro md"),
+            Self::AgentAntigravityMd => ("agent", "md→antigravity md"),
         };
         let plural = if count == 1 { "" } else { "s" };
         format!("{count} {noun}{plural}, {format}")
@@ -537,6 +540,7 @@ impl Conversion {
             Self::AgentAmazonqJson => convert::agent_to_amazonq_json(stem, source),
             Self::AgentOpencodeMd => convert::agent_to_opencode_md(stem, source),
             Self::AgentKiroMd => convert::agent_to_kiro_md(stem, source),
+            Self::AgentAntigravityMd => convert::agent_to_antigravity_md(stem, source),
         }
     }
 }

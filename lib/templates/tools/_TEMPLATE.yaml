@@ -142,7 +142,7 @@ targets:
   #   dest: ".tool/agents"
   #   # extension: ".agent.md"    # Optional: change file extension
   #   # format: opencode_md       # Optional: convert portable frontmatter —
-  #   #                           # opencode_md, toml, amazonq_json, or kiro_md
+  #   #                           # opencode_md, toml, amazonq_json, kiro_md, or antigravity_md
 
   # Settings/permissions (optional, file copy)
   # settings:

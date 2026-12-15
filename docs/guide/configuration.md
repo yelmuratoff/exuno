@@ -197,7 +197,7 @@ targets:
 | `inline_into_agents` (skills) | Adds a skill index (name and description) to the agents file (Amazon Q, Zed) |
 | `inline_into_agents` (commands) | Adds a `## Commands` index (`` `/<name>` — description ``) to the agents file (Amazon Q, Zed) |
 | `as_skills` (commands) | Writes each command as a generated skill at `<skills dest>/command-<name>/SKILL.md` (Codex, Kimi Code, Kiro) |
-| `format` | Converts the file. `toml` for Gemini commands and Codex subagents, `amazonq_json` for Amazon Q agents, `opencode_md` and `kiro_md` for OpenCode and Kiro agents, `opencode_json` and `codex_toml` for MCP |
+| `format` | Converts the file. `toml` for Gemini commands and Codex subagents, `amazonq_json` for Amazon Q agents, `opencode_md`, `kiro_md`, and `antigravity_md` for OpenCode, Kiro, and Antigravity agents, `opencode_json` and `codex_toml` for MCP |
 | `source` (settings, MCP, hooks) | A declared source path. The canonical `.ai/src/tools/<tool>/<resource>.<ext>` beats it automatically. |
 | `enabled` (on a target) | `false` turns off one output category while the rest keep syncing |
 | `gitignore: false` | On any target: keeps its dest out of the managed `.gitignore` block, for output a host reads from the repository (`plugin`) |

@@ -403,6 +403,62 @@ pub fn agent_to_kiro_md(stem: &str, source: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A portable subagent as an Antigravity custom agent: `name`, the required
+/// `description`, `mainAgent: false`, and the declared tools mapped onto
+/// Antigravity's built-in tool names, which have no separate search tool, so
+/// `Grep` and `Glob` become `run_command`. A tool with no Antigravity name is
+/// dropped, and `model` is kept only when it is an Antigravity tier:
+/// https://antigravity.google/docs/subagents
+pub fn agent_to_antigravity_md(stem: &str, source: &[u8]) -> Vec<u8> {
+    let fm = parse_frontmatter(source);
+    let name: &[u8] = if fm.name.is_empty() {
+        stem.as_bytes()
+    } else {
+        &fm.name
+    };
+    let description: &[u8] = if fm.description.is_empty() {
+        name
+    } else {
+        &fm.description
+    };
+    let mut tools: Vec<&str> = Vec::new();
+    if fm.tools_declared {
+        for tool in &fm.tools {
+            let mapped = match tool.as_slice() {
+                b"Read" => "read_file",
+                b"Grep" | b"Glob" | b"Bash" => "run_command",
+                b"Edit" => "edit_file",
+                b"Write" => "write_file",
+                b"WebSearch" => "search_web",
+                b"Task" => "invoke_subagent",
+                _ => continue,
+            };
+            if !tools.contains(&mapped) {
+                tools.push(mapped);
+            }
+        }
+    } else if fm.readonly == b"true" {
+        tools.push("read_file");
+    }
+
+    let mut out = b"---\nname: \"".to_vec();
+    out.extend(text::json_escape(name));
+    out.extend_from_slice(b"\"\ndescription: \"");
+    out.extend(text::json_escape(description));
+    out.extend_from_slice(b"\"\nmainAgent: false\n");
+    if matches!(fm.model.as_slice(), b"inherit" | b"flash" | b"pro") {
+        out.extend_from_slice(b"model: ");
+        out.extend_from_slice(&fm.model);
+        out.push(b'\n');
+    }
+    if fm.tools_declared || fm.readonly == b"true" {
+        out.extend_from_slice(format!("tools: [{}]\n", tools.join(", ")).as_bytes());
+    }
+    out.extend_from_slice(b"---\n");
+    out.extend_from_slice(&fm.body);
+    out
+}
+
 /// The generated `SKILL.md` of `sync_commands_as_skills` for `<name>.md`.
 pub fn command_to_skill(name: &str, source: &[u8]) -> Vec<u8> {
     let mut description = read_description(source);
@@ -554,6 +610,38 @@ mod tests {
         assert_eq!(readonly, "---\nname: \"r\"\ntools: [read]\n---\n");
         let open = String::from_utf8(agent_to_kiro_md("o", b"Body.\n")).unwrap();
         assert_eq!(open, "---\nname: \"o\"\n---\nBody.\n");
+    }
+
+    #[test]
+    fn antigravity_md_maps_tools_to_agy_names_and_keeps_only_agy_models() {
+        let out = String::from_utf8(agent_to_antigravity_md("code-reviewer", AGENT)).unwrap();
+        assert_eq!(
+            out,
+            "---\nname: \"code-reviewer\"\ndescription: \"Reviews code carefully\"\nmainAgent: false\ntools: [read_file, run_command]\n---\n\nYou review.\n"
+        );
+        let wide = String::from_utf8(agent_to_antigravity_md(
+            "w",
+            b"---\nmodel: pro\ntools: [Bash, Glob, Edit, Write, WebFetch, WebSearch, Task, mcp__x]\n---\nGo.\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            wide,
+            "---\nname: \"w\"\ndescription: \"w\"\nmainAgent: false\nmodel: pro\ntools: [run_command, edit_file, write_file, search_web, invoke_subagent]\n---\nGo.\n"
+        );
+        let readonly = String::from_utf8(agent_to_antigravity_md(
+            "r",
+            b"---\nreadonly: true\nmodel: opus\n---\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            readonly,
+            "---\nname: \"r\"\ndescription: \"r\"\nmainAgent: false\ntools: [read_file]\n---\n"
+        );
+        let open = String::from_utf8(agent_to_antigravity_md("o", b"Body.\n")).unwrap();
+        assert_eq!(
+            open,
+            "---\nname: \"o\"\ndescription: \"o\"\nmainAgent: false\n---\nBody.\n"
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ Exuno ships a config for 15 coding tools, plus `plugin`, which publishes your sk
 | Kiro | `kiro` | `AGENTS.md`, `.kiro/steering/` with inclusion frontmatter, skills, commands (as `command-*` skills), agents (converted to Kiro Markdown), `settings/mcp.json` |
 | Amazon Q | `amazonq` | `00-context.md`, `.amazonq/rules/`, a skills index and a commands index, `mcp.json`, CLI agents (converted to JSON) |
 | Zed | `zed` | `.rules` (`AGENTS.md` followed by all rules), a skills index and a commands index, `settings.json` |
-| Google Antigravity | `antigravity` | `GEMINI.md`, `.agents/rules` with trigger frontmatter, `.agents/skills`, `.agents/workflows` (commands) |
+| Google Antigravity | `antigravity` | `GEMINI.md`, `.agents/rules` with trigger frontmatter, `.agents/skills`, `.agents/workflows` (commands), `.agents/agents` (converted to Antigravity Markdown) |
 | Agent plugin (claude.ai, ChatGPT, Codex) | `plugin` | `plugin/` with skills and commands (frontmatter cut to what claude.ai accepts), agents, `plugin.json`, and `.claude-plugin/plugin.json`; `.claude-plugin/marketplace.json`; `.agents/plugins/marketplace.json`. Kept out of `.gitignore`. See [Publishing](publishing.md) |
 
 MiniMax Code reads only files in the main project workspace, so it has no config-home [profile](workspaces-and-profiles.md#profiles-separate-config-homes): `profile add` and `sync` refuse MiniMax profile variants. MiniMax's project skill path isn't verified yet, so Exuno doesn't sync skills to it.
@@ -33,7 +33,7 @@ MiniMax Code reads only files in the main project workspace, so it has no config
 | `rules/` | One file per topic. Always on by default; `paths:` frontmatter makes a rule load only for matching files, using each tool's own trigger. Keep the always-on set short so each rule gets attention. | All |
 | `skills/` | Recipes in the [Agent Skills](https://agentskills.io) format. See [Skills](skills.md). | All except MiniMax Code |
 | `commands/` | Slash commands. `review.md` becomes `/review`. `$ARGUMENTS` and `` !`shell` `` work. | Native: Claude, Cursor, Copilot (`.prompt.md`), Gemini (TOML), Junie, Cline, Windsurf, Antigravity, OpenCode. As skills: Codex, Kimi Code, Kiro. As an index: Amazon Q, Zed |
-| `agents/` | Subagents with their own context and tool limits. Frontmatter: `model`, `tools`, `readonly`. | Claude, Cursor, Copilot (`.agent.md`), Gemini, Junie, Codex (TOML), Amazon Q (JSON), OpenCode (safe Markdown), Kiro (Kiro Markdown) |
+| `agents/` | Subagents with their own context and tool limits. Frontmatter: `model`, `tools`, `readonly`. | Claude, Cursor, Copilot (`.agent.md`), Gemini, Junie, Codex (TOML), Amazon Q (JSON), OpenCode (safe Markdown), Kiro (Kiro Markdown), Antigravity (Antigravity Markdown) |
 | `mcp.json` | One shared `mcpServers` map | Claude, Cursor, Windsurf, Junie, Amazon Q, Kimi Code, MiniMax Code, Kiro, OpenCode (converted), Codex (converted) |
 | `tools/<tool>/settings.*` | Permissions and other settings. Claude's hooks go here too. | Claude, Gemini, Codex, OpenCode, Zed |
 | `tools/<tool>/hooks.*` | Event hooks and project plugins, as JSON or TypeScript | Cursor, Copilot, Codex, Windsurf, OpenCode |

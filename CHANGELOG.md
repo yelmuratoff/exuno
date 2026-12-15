@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Antigravity subagents**. Sync now writes `.ai/src/agents/` to `.agents/agents/` for Google Antigravity with `format: antigravity_md`. The converted file keeps `name` and `description`, adds `mainAgent: false`, and maps `tools` to Antigravity's own tool names. Antigravity has no separate search tool, so `Grep` and `Glob` become `run_command`. A tool with no Antigravity counterpart, such as `WebFetch` or an MCP tool, is dropped, because Antigravity can hang a subagent on a tool name it does not know. `model` is kept only when it is `inherit`, `flash` or `pro`. See [Antigravity custom subagents](https://antigravity.google/docs/subagents).
+
 ## 0.52.0
 
 ### Added
