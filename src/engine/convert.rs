@@ -26,18 +26,19 @@ pub fn parse_frontmatter(source: &[u8]) -> Frontmatter {
 
     for line in text::lines(source) {
         if !done {
-            if line == b"---" && !in_frontmatter {
+            let bare = line.strip_suffix(b"\r").unwrap_or(line);
+            if bare == b"---" && !in_frontmatter {
                 in_frontmatter = true;
                 continue;
             }
-            if line == b"---" {
+            if bare == b"---" {
                 done = true;
                 in_multiline_desc = false;
                 in_tools_list = false;
                 continue;
             }
             if in_frontmatter {
-                parse_frontmatter_line(line, &mut fm, &mut in_multiline_desc, &mut in_tools_list);
+                parse_frontmatter_line(bare, &mut fm, &mut in_multiline_desc, &mut in_tools_list);
                 continue;
             }
             done = true;
@@ -80,9 +81,7 @@ fn parse_frontmatter_line(
     } else if let Some(inner) = after_key(line, "tools").and_then(inline_list) {
         fm.tools_declared = true;
         for item in inner.split(|b| *b == b',') {
-            let item = item.strip_prefix(b" ").unwrap_or(item);
-            let item = item.strip_suffix(b" ").unwrap_or(item);
-            let item = strip_quotes(item);
+            let item = strip_quotes(text::trim_end_space(text::trim_start_space(item)));
             if !item.is_empty() {
                 fm.tools.push(item.to_vec());
             }
@@ -92,12 +91,20 @@ fn parse_frontmatter_line(
         *in_tools_list = true;
     } else if let Some(rest) = after_key(line, "readonly") {
         fm.readonly = strip_quotes(rest).to_vec();
-    } else if after_key(line, "description").is_some_and(|rest| rest == b">") {
+    } else if after_key(line, "description").is_some_and(is_block_indicator) {
         *in_multiline_desc = true;
         fm.description.clear();
     } else if let Some(rest) = after_key(line, "description") {
         fm.description = strip_quotes(rest).to_vec();
     }
+}
+
+/// A YAML block scalar header: `|` or `>`, then an optional `-` or `+`.
+fn is_block_indicator(rest: &[u8]) -> bool {
+    matches!(
+        text::trim_end_space(rest),
+        b"|" | b"|-" | b"|+" | b">" | b">-" | b">+"
+    )
 }
 
 /// `^[[:space:]]+-[[:space:]]+(.*)`.
@@ -516,12 +523,41 @@ mod tests {
     }
 
     #[test]
-    fn inline_tools_trim_one_space_and_quotes_per_item() {
+    fn inline_tools_drop_quotes_and_empty_items() {
         let fm = parse_frontmatter(b"---\ntools: [Read, 'Glob',, Bash ]\n---\nx\n");
         assert_eq!(
             fm.tools,
             [b"Read".to_vec(), b"Glob".to_vec(), b"Bash".to_vec()]
         );
+    }
+
+    #[test]
+    fn inline_tools_trim_every_surrounding_space() {
+        let fm = parse_frontmatter(b"---\ntools: [  Read ,\tGrep  ]\n---\nx\n");
+        assert_eq!(fm.tools, [b"Read".to_vec(), b"Grep".to_vec()]);
+    }
+
+    #[test]
+    fn crlf_frontmatter_reads_like_lf() {
+        let fm = parse_frontmatter(
+            b"---\r\nname: reviewer\r\ndescription: >\r\n  Reviews\r\n  code\r\ntools:\r\n  - Read\r\nmodel: sonnet\r\n---\r\nBody\r\n",
+        );
+        assert_eq!(fm.name, b"reviewer");
+        assert_eq!(fm.description, b"Reviews code");
+        assert_eq!(fm.tools, [b"Read".to_vec()]);
+        assert_eq!(fm.model, b"sonnet");
+        assert_eq!(fm.body, b"Body\r\n");
+    }
+
+    #[test]
+    fn every_block_scalar_indicator_starts_a_multiline_description() {
+        for indicator in ["|", "|-", "|+", ">-", ">+"] {
+            let source =
+                format!("---\ndescription: {indicator}\n  Reviews\n  code\nname: r\n---\n");
+            let fm = parse_frontmatter(source.as_bytes());
+            assert_eq!(fm.description, b"Reviews code", "indicator {indicator}");
+            assert_eq!(fm.name, b"r", "indicator {indicator}");
+        }
     }
 
     #[test]
