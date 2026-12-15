@@ -141,9 +141,7 @@ fn field(frontmatter: &[&str], key: &str) -> Result<Option<String>, String> {
     {
         return Err(format!("{key} must be a string"));
     }
-    if source.starts_with(['>', '|'])
-        && matches!(raw.as_str(), ">" | ">-" | ">+" | "|" | "|-" | "|+")
-    {
+    if source.starts_with(['>', '|']) && crate::text::is_block_scalar_header(raw.as_bytes()) {
         let value = frontmatter[index + 1..]
             .iter()
             .take_while(|line| {
@@ -227,6 +225,25 @@ mod tests {
         assert_eq!(card.use_when.as_deref(), Some("Changes need review"));
         assert_eq!(card.not_for.as_deref(), Some("Writing code"));
         assert_eq!(card.requirements.as_deref(), Some("A selected diff"));
+    }
+
+    #[test]
+    fn a_block_header_with_an_indentation_indicator_folds_like_one_without() {
+        for header in ["|2", ">-2", "|2+"] {
+            let skill = format!(
+                "---\nname: r\ndescription: {header}\n  Review a diff\n  before merging\n---\n"
+            );
+            assert_eq!(
+                description(skill.as_bytes()).as_deref(),
+                Some("Review a diff before merging"),
+                "header {header}"
+            );
+        }
+        assert!(
+            read(b"---\nname: r\ndescription: |0\n  Review\n---\n", "r")
+                .unwrap_err()
+                .contains("unsupported description block style")
+        );
     }
 
     #[test]

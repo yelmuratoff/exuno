@@ -60,10 +60,26 @@ pub fn strip_quotes(value: &[u8]) -> &[u8] {
     v
 }
 
-/// `$(...)` drops every trailing newline.
+/// `$(...)` drops every trailing newline; a `\r` goes with them, so a CRLF
+/// file ends like an LF one.
 pub fn strip_trailing_newlines(bytes: &mut Vec<u8>) {
-    while bytes.last() == Some(&b'\n') {
+    while matches!(bytes.last(), Some(b'\n' | b'\r')) {
         bytes.pop();
+    }
+}
+
+/// A YAML block scalar header: `|` or `>`, then an optional indentation
+/// indicator `1`-`9` and an optional `-` or `+`, in either order.
+pub fn is_block_scalar_header(header: &[u8]) -> bool {
+    let indent = |b: &u8| (b'1'..=b'9').contains(b);
+    let chomp = |b: &u8| matches!(b, b'-' | b'+');
+    match header {
+        [b'|' | b'>'] => true,
+        [b'|' | b'>', flag] => indent(flag) || chomp(flag),
+        [b'|' | b'>', first, second] => {
+            (indent(first) && chomp(second)) || (chomp(first) && indent(second))
+        }
+        _ => false,
     }
 }
 
