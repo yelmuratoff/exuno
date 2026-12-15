@@ -1,7 +1,7 @@
 //! The per-tool passes: the personal and profile loops, `sync_tool`, its post-sync hook, and `cleanup_tool`.
 
 use super::steps::{
-    TaskWiring, mcp_overlay_path, overlaid_mcp_bytes, sync_commands_step, sync_manifests_step,
+    TaskWiring, mcp_overlay_path, prepared_mcp_bytes, sync_commands_step, sync_manifests_step,
     sync_memory_step, sync_payloads_step, sync_rules_step, sync_skills_step, sync_subagents_step,
     task_wiring,
 };
@@ -170,14 +170,15 @@ fn check_shared_mcp_dests(s: &mut Session, run: &Run) -> Step {
             continue;
         }
         let source = payload::resolve_source(s, &tool, "mcp").filter(|path| s.ws.is_file(path));
-        let (bytes, shown) = match overlaid_mcp_bytes(s, &tool, source.as_deref())? {
-            Some(merged) => {
+        let (bytes, shown) = match prepared_mcp_bytes(s, &tool, source.as_deref())? {
+            Some(prepared) => {
                 let overlay = s.display(&mcp_overlay_path(s, &tool));
-                let shown = match &source {
-                    Some(source) => format!("{} + {overlay}", s.display(source)),
-                    None => overlay,
+                let shown = match (&source, prepared.overlay) {
+                    (Some(source), true) => format!("{} + {overlay}", s.display(source)),
+                    (Some(source), false) => s.display(source),
+                    (None, _) => overlay,
                 };
-                (merged, shown)
+                (prepared.bytes, shown)
             }
             None => {
                 let Some(source) = source else {
