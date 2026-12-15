@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- **Agent and command frontmatter**. A file saved with CRLF line endings lost its `name`, `tools` and `model`, and the frontmatter ended up in the body. Every YAML block scalar header (`|`, `|-`, `>-` and the rest) now starts a multiline description, where only `>` did before, and inline tool lists are trimmed so each item matches the tool maps.
+- **Agent and command frontmatter**. An agent or command saved with CRLF line endings lost its `name`, `tools` and `model`, and the frontmatter ended up in the body. A command converted to a skill also lost its description, and the command index and `disable-model-invocation` read nothing. Any YAML block scalar header now starts a multiline description, where only `>` did before, including chomping and indentation indicators such as `|-`, `>+` and `|2`. Inline tool lists are trimmed so each item matches the tool maps.
 
 ## 0.53.0
 
