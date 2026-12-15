@@ -461,7 +461,7 @@ fn occupied(override_dir: &Path) -> Result<Option<&'static str>, Error> {
         let Some(name) = name.to_str() else {
             return Ok(Some("Per-tool source directory has a non-UTF-8 entry"));
         };
-        if name.starts_with("mcp.") {
+        if name.starts_with("mcp.") && name != mcp_overlay::FILE {
             return Ok(Some("Per-tool MCP source is already occupied or ambiguous"));
         }
     }

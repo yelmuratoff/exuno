@@ -388,6 +388,40 @@ fn use_merge_extends_the_per_tool_source_beside_an_mcp_overlay() {
     let merged: serde_json::Value =
         serde_json::from_str(&project.read(".ai/src/tools/claude/mcp.json")).unwrap();
     assert_eq!(merged["mcpServers"]["alpha"]["command"], "never-run");
+    assert_eq!(merged["mcpServers"]["existing"]["command"], "old");
+    assert_eq!(
+        project.read(".ai/src/tools/claude/mcp.overlay.json"),
+        overlay
+    );
+}
+
+#[test]
+fn use_creates_a_per_tool_source_beside_an_mcp_overlay() {
+    let project = Project::empty();
+    project.write(".ai/exuno.yaml", "tools:\n  enabled: [claude]\n");
+    project.write("catalog/alpha/manifest.json", &manifest("alpha", "First"));
+    let overlay = "{\"mcpServers\":{\"alpha\":{\"args\":[\"-q\"]}}}\n";
+    project.write(".ai/src/tools/claude/mcp.overlay.json", overlay);
+
+    project
+        .exuno()
+        .args([
+            "mcp",
+            "use",
+            "alpha",
+            "--tool",
+            "claude",
+            "--library",
+            "catalog",
+            "--apply",
+        ])
+        .assert()
+        .success();
+
+    assert_eq!(
+        project.read(".ai/src/tools/claude/mcp.json"),
+        "{\"mcpServers\":{\"alpha\":{\"args\":[],\"command\":\"never-run\"}}}\n"
+    );
     assert_eq!(
         project.read(".ai/src/tools/claude/mcp.overlay.json"),
         overlay

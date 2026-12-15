@@ -1,8 +1,9 @@
 //! The per-tool passes: the personal and profile loops, `sync_tool`, its post-sync hook, and `cleanup_tool`.
 
 use super::steps::{
-    TaskWiring, sync_commands_step, sync_manifests_step, sync_memory_step, sync_payloads_step,
-    sync_rules_step, sync_skills_step, sync_subagents_step, task_wiring,
+    TaskWiring, mcp_overlay_path, overlaid_mcp_bytes, sync_commands_step, sync_manifests_step,
+    sync_memory_step, sync_payloads_step, sync_rules_step, sync_skills_step, sync_subagents_step,
+    task_wiring,
 };
 use super::tools::{self, load_tool};
 use super::{Run, Step, Stop, TARGET_KEYS, checkpoint, io};
@@ -168,15 +169,28 @@ fn check_shared_mcp_dests(s: &mut Session, run: &Run) -> Step {
         if dest.is_empty() {
             continue;
         }
-        let Some(source) = payload::resolve_source(s, &tool, "mcp") else {
-            continue;
+        let source = payload::resolve_source(s, &tool, "mcp").filter(|path| s.ws.is_file(path));
+        let (bytes, shown) = match overlaid_mcp_bytes(s, &tool, source.as_deref())? {
+            Some(merged) => {
+                let overlay = s.display(&mcp_overlay_path(s, &tool));
+                let shown = match &source {
+                    Some(source) => format!("{} + {overlay}", s.display(source)),
+                    None => overlay,
+                };
+                (merged, shown)
+            }
+            None => {
+                let Some(source) = source else {
+                    continue;
+                };
+                (
+                    s.ws.read(&source).map_err(|e| io(s, e))?,
+                    s.display(&source),
+                )
+            }
         };
-        if !s.ws.is_file(&source) {
-            continue;
-        }
-        let bytes = s.ws.read(&source).map_err(|e| io(s, e))?;
         let keyed = tool.keyed("mcp", s.paths.root_is_home());
-        if let Some((other_slug, other_source, other_bytes, other_keyed)) = owners.get(&dest) {
+        if let Some((other_slug, other_shown, other_bytes, other_keyed)) = owners.get(&dest) {
             if *other_keyed != keyed {
                 s.log.error(&format!(
                     "MCP destination {} is shared by {other_slug} and {slug}, but one owns it by key and the other whole; give both the same targets.mcp.ownership",
@@ -186,15 +200,13 @@ fn check_shared_mcp_dests(s: &mut Session, run: &Run) -> Step {
             }
             if other_bytes != &bytes {
                 s.log.error(&format!(
-                    "MCP destination {} is shared by {other_slug} ({}) and {slug} ({}), but their sources differ",
+                    "MCP destination {} is shared by {other_slug} ({other_shown}) and {slug} ({shown}), but their sources differ",
                     s.display(&dest),
-                    s.display(other_source),
-                    s.display(&source)
                 ));
                 return Err(Stop(1));
             }
         } else {
-            owners.insert(dest, (slug.clone(), source, bytes, keyed));
+            owners.insert(dest, (slug.clone(), shown, bytes, keyed));
         }
     }
     Ok(())

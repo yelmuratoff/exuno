@@ -955,22 +955,13 @@ fn overlaid_mcp(
     base: Option<String>,
 ) -> Result<(Option<String>, &'static str), Stop> {
     let label = base.as_deref().map_or("", |path| mcp_label(s, tool, path));
-    let overlay = format!("{}/{}/{}", s.tools_dir, tool.slug, mcp_overlay::FILE);
-    if dest.is_empty() || !s.ws.is_file(&overlay) {
+    if dest.is_empty() {
         return Ok((base, label));
     }
-    let base_bytes = match &base {
-        Some(path) => s.ws.read(path).map_err(|e| io(s, e))?,
-        None => Vec::new(),
+    let Some(merged) = overlaid_mcp_bytes(s, tool, base.as_deref())? else {
+        return Ok((base, label));
     };
-    let patch = s.ws.read(&overlay).map_err(|e| io(s, e))?;
-    let shown = s.display(&overlay);
-    let merged = mcp_overlay::apply(&base_bytes, &patch).map_err(|reason| {
-        s.log.error(&format!("Cannot apply {shown}: {reason}"));
-        s.log
-            .err("  • Fix the overlay, then re-run sync".to_string());
-        Stop(1)
-    })?;
+    let shown = s.display(&mcp_overlay_path(s, tool));
     let staged = format!("{}/mcp/{shown}", paths::OVERLAY_ROOT);
     s.ws.create_dir_all(&paths::parent(&staged))
         .map_err(|e| io(s, e))?;
@@ -984,6 +975,36 @@ fn overlaid_mcp(
         _ => "overlay",
     };
     Ok((Some(staged), label))
+}
+
+pub(super) fn mcp_overlay_path(s: &Session, tool: &Tool) -> String {
+    format!("{}/{}/{}", s.tools_dir, tool.slug, mcp_overlay::FILE)
+}
+
+/// The bytes of `base` with the tool's `mcp.overlay.json` merged in, or
+/// `None` when the tool has no overlay.
+pub(super) fn overlaid_mcp_bytes(
+    s: &mut Session,
+    tool: &Tool,
+    base: Option<&str>,
+) -> Result<Option<Vec<u8>>, Stop> {
+    let overlay = mcp_overlay_path(s, tool);
+    if !s.ws.is_file(&overlay) {
+        return Ok(None);
+    }
+    let base_bytes = match base {
+        Some(path) => s.ws.read(path).map_err(|e| io(s, e))?,
+        None => Vec::new(),
+    };
+    let patch = s.ws.read(&overlay).map_err(|e| io(s, e))?;
+    let shown = s.display(&overlay);
+    let merged = mcp_overlay::apply(&base_bytes, &patch).map_err(|reason| {
+        s.log.error(&format!("Cannot apply {shown}: {reason}"));
+        s.log
+            .err("  • Fix the overlay, then re-run sync".to_string());
+        Stop(1)
+    })?;
+    Ok(Some(merged))
 }
 
 fn read_text(s: &mut Session, path: Option<&str>, what: &str) -> Result<String, Stop> {

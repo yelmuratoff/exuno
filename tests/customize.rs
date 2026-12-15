@@ -197,3 +197,25 @@ fn show_cursor_hooks_reflects_per_tool_dir_override_with_star() {
         .stdout(predicate::str::contains("user override"))
         .stdout(predicate::str::contains("tools/cursor/hooks.json"));
 }
+
+#[test]
+fn show_cursor_mcp_lists_the_source_with_its_overlay_applied() {
+    let project = Project::seeded(&[]);
+    project.write(
+        ".ai/src/mcp.json",
+        "{\"mcpServers\":{\"docs\":{\"command\":\"docs-server\"}}}\n",
+    );
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{\"docs\":{\"args\":[\"--overlaid\"]}}}\n",
+    );
+    project
+        .exuno()
+        .args(["show", "cursor", "mcp"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("overlay:"))
+        .stdout(predicate::str::contains("tools/cursor/mcp.overlay.json"))
+        .stdout(predicate::str::contains("--overlaid"))
+        .stdout(predicate::str::contains("docs-server"));
+}
