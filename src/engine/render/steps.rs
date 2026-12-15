@@ -17,7 +17,7 @@ use crate::engine::session::Session;
 use crate::engine::skill_tree;
 use crate::{
     Error, config::payload, engine::codex_toml, engine::file_ops, engine::json_keys,
-    engine::mcp_overlay, engine::opencode_json, paths, project,
+    engine::mcp_home, engine::mcp_overlay, engine::opencode_json, paths, project,
 };
 
 pub(super) fn sync_rules_step(
@@ -959,14 +959,20 @@ fn overlaid_mcp(
     if dest.is_empty() {
         return Ok((base, label));
     }
-    let Some(merged) = overlaid_mcp_bytes(s, tool, base.as_deref())? else {
+    let Some(prepared) = prepared_mcp_bytes(s, tool, base.as_deref())? else {
         return Ok((base, label));
     };
-    let shown = s.display(&mcp_overlay_path(s, tool));
+    let shown = match (&base, prepared.overlay) {
+        (Some(base), false) => s.display(base),
+        _ => s.display(&mcp_overlay_path(s, tool)),
+    };
     let staged = format!("{}/mcp/{shown}", paths::OVERLAY_ROOT);
     s.ws.create_dir_all(&paths::parent(&staged))
         .map_err(|e| io(s, e))?;
-    s.ws.write(&staged, merged).map_err(|e| io(s, e))?;
+    s.ws.write(&staged, prepared.bytes).map_err(|e| io(s, e))?;
+    if !prepared.overlay {
+        return Ok((Some(staged), label));
+    }
     let label = match label {
         "override" => "override + overlay",
         "shared" => "shared + overlay",
@@ -982,9 +988,40 @@ pub(super) fn mcp_overlay_path(s: &Session, tool: &Tool) -> String {
     format!("{}/{}/{}", s.tools_dir, tool.slug, mcp_overlay::FILE)
 }
 
+/// The MCP source a tool's config takes, when it differs from `base` itself.
+pub(super) struct PreparedMcp {
+    pub bytes: Vec<u8>,
+    /// Whether the tool's `mcp.overlay.json` was merged in.
+    pub overlay: bool,
+}
+
+/// `base` with the tool's `mcp.overlay.json` merged in and, in a config home,
+/// each `~/` path spelled out (`mcp_home`); `None` when neither changes it.
+pub(super) fn prepared_mcp_bytes(
+    s: &mut Session,
+    tool: &Tool,
+    base: Option<&str>,
+) -> Result<Option<PreparedMcp>, Stop> {
+    let merged = overlaid_mcp_bytes(s, tool, base)?;
+    let overlay = merged.is_some();
+    let home = match s.paths.home() {
+        Some(home) if s.paths.root_is_home() => home.to_string(),
+        _ => return Ok(merged.map(|bytes| PreparedMcp { bytes, overlay })),
+    };
+    let bytes = match (merged, base) {
+        (Some(bytes), _) => bytes,
+        (None, Some(path)) => s.ws.read(path).map_err(|e| io(s, e))?,
+        (None, None) => return Ok(None),
+    };
+    Ok(match mcp_home::expand(&bytes, &home) {
+        Some(bytes) => Some(PreparedMcp { bytes, overlay }),
+        None => overlay.then_some(PreparedMcp { bytes, overlay }),
+    })
+}
+
 /// The bytes of `base` with the tool's `mcp.overlay.json` merged in, or
 /// `None` when the tool has no overlay.
-pub(super) fn overlaid_mcp_bytes(
+fn overlaid_mcp_bytes(
     s: &mut Session,
     tool: &Tool,
     base: Option<&str>,

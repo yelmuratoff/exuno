@@ -456,6 +456,73 @@ fn sync_compares_overlaid_mcp_sources_at_one_destination() {
     assert_eq!(written["mcpServers"]["docs"]["headers"]["X"], "1");
 }
 
+const TILDE_MCP: &str = "{\"mcpServers\":{\"local\":{\"command\":\"~/bin/srv\",\"args\":[\"~/data\",\"--dir=~/x\"],\"env\":{\"ROOT\":\"~\"}}}}\n";
+
+#[test]
+fn sync_spells_out_tilde_mcp_paths_in_a_config_home() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["codex"]);
+    project.write(".ai/src/mcp.json", TILDE_MCP);
+    let home = project.path().to_str().unwrap().to_string();
+    project
+        .exuno()
+        .env("HOME", project.path())
+        .args(["sync", "--only", "codex"])
+        .assert()
+        .success();
+    let config = project.read(".codex/config.toml");
+    assert!(
+        config.contains(&format!("command = \"{home}/bin/srv\"")),
+        "{config}"
+    );
+    assert!(config.contains(&format!("\"{home}/data\"")), "{config}");
+    assert!(config.contains("\"--dir=~/x\""), "{config}");
+    assert!(
+        config.contains(&format!("\"ROOT\" = \"{home}\"")),
+        "{config}"
+    );
+    assert_eq!(project.read(".ai/src/mcp.json"), TILDE_MCP);
+}
+
+#[test]
+fn sync_spells_out_tilde_mcp_paths_an_overlay_adds_in_a_config_home() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["opencode"]);
+    project.write(".ai/src/mcp.json", "{\"mcpServers\":{}}\n");
+    project.write(".ai/src/tools/opencode/mcp.overlay.json", TILDE_MCP);
+    let home = project.path().to_str().unwrap().to_string();
+    project
+        .exuno()
+        .env("HOME", project.path())
+        .args(["sync", "--only", "opencode"])
+        .assert()
+        .success();
+    let composed: serde_json::Value = serde_json::from_str(&project.read("opencode.json")).unwrap();
+    assert_eq!(
+        composed["mcp"]["local"]["command"],
+        serde_json::json!([
+            format!("{home}/bin/srv"),
+            format!("{home}/data"),
+            "--dir=~/x"
+        ])
+    );
+}
+
+#[test]
+fn sync_keeps_tilde_mcp_paths_in_a_repository() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude"]);
+    project.write(".ai/src/mcp.json", TILDE_MCP);
+    let home = tempfile::tempdir().unwrap();
+    project
+        .exuno()
+        .env("HOME", home.path())
+        .args(["sync", "--only", "claude"])
+        .assert()
+        .success();
+    assert_eq!(project.read(".mcp.json"), TILDE_MCP);
+}
+
 #[test]
 fn sync_claude_minimax_and_opencode_keep_their_mcp_outputs() {
     let project = Project::seeded(&[]);
