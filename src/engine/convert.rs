@@ -103,19 +103,8 @@ fn parse_frontmatter_line(
     }
 }
 
-/// A YAML block scalar header: `|` or `>`, then an optional indentation
-/// indicator `1`-`9` and an optional `-` or `+`, in either order.
 fn is_block_indicator(rest: &[u8]) -> bool {
-    let indent = |b: &u8| (b'1'..=b'9').contains(b);
-    let chomp = |b: &u8| matches!(b, b'-' | b'+');
-    match text::trim_end_space(rest) {
-        [b'|' | b'>'] => true,
-        [b'|' | b'>', flag] => indent(flag) || chomp(flag),
-        [b'|' | b'>', first, second] => {
-            (indent(first) && chomp(second)) || (chomp(first) && indent(second))
-        }
-        _ => false,
-    }
+    text::is_block_scalar_header(text::trim_end_space(rest))
 }
 
 /// `^[[:space:]]+-[[:space:]]+(.*)`.
@@ -586,11 +575,26 @@ mod tests {
 
     #[test]
     fn a_crlf_command_becomes_a_skill_without_its_frontmatter() {
-        let src = b"---\r\ndescription: >\r\n  Review the diff\r\n  before a merge.\r\n---\r\n\r\nGo.\r\n";
+        let src = b"---\r\ndescription: >\r\n  Review the diff\r\n  before a merge.\r\n---\r\n\r\nGo.\r\nNow.\r\n\r\n\r\n";
         assert_eq!(
             String::from_utf8(command_to_skill("review", src)).unwrap(),
-            "---\nname: \"command-review\"\ndescription: >-\n  Review the diff before a merge.\n---\n\nGo.\r\n"
+            "---\nname: \"command-review\"\ndescription: >-\n  Review the diff before a merge.\n---\n\nGo.\r\nNow.\n"
         );
+    }
+
+    #[test]
+    fn a_crlf_command_toml_drops_trailing_blank_lines() {
+        let src = b"---\r\ndescription: Say hi\r\n---\r\nRun it\r\n\r\n";
+        assert_eq!(
+            String::from_utf8(command_to_toml(src)).unwrap(),
+            "description = \"Say hi\"\nprompt = \"\"\"\nRun it\"\"\"\n"
+        );
+    }
+
+    #[test]
+    fn an_indented_block_command_description_reaches_the_skill() {
+        let src = b"---\ndescription: |2\n  Review the diff\n  before a merge.\n---\nGo.\n";
+        assert_eq!(read_description(src), b"Review the diff before a merge.");
     }
 
     #[test]
