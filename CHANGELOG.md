@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.54.0
+
+### Added
+
+- **`~` in MCP paths**. Tools start an MCP server's `command` without a shell, so a `~/` path never reached your home folder. When sync writes into a config home (a sync from `$HOME` or a profile's home), every MCP string value that is `~` or starts with `~/` now gets the home folder spelled out, in `command`, `args`, `env` and header helpers alike. A repository's own MCP files keep `~` as written. See [how sync works](https://github.com/yelmuratoff/exuno/blob/0.54.0/docs/guide/how-sync-works.md#where-each-setting-comes-from).
+
+### Fixed
+
+- **Agent and command frontmatter**. A file saved with CRLF line endings lost its `name`, `tools` and `model`, and the frontmatter ended up in the body. Every YAML block scalar header (`|`, `|-`, `>-` and the rest) now starts a multiline description, where only `>` did before, and inline tool lists are trimmed so each item matches the tool maps.
+
 ## 0.53.0
 
 ### Added
