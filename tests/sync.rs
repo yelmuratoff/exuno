@@ -737,6 +737,24 @@ fn sync_path_scoped_rule_becomes_windsurf_glob_trigger() {
 }
 
 #[test]
+fn sync_antigravity_converts_agents_to_antigravity_markdown() {
+    let project = Project::seeded(&["--outputs", "local"]);
+    project.enable_tools(&["antigravity"]);
+    project.write(
+        ".ai/src/agents/reviewer.md",
+        "---\nname: reviewer\ndescription: Reviews\nmodel: sonnet\ntools: [Read, Grep, Bash]\n---\nReview.\n",
+    );
+    project.exuno().arg("sync").assert().success();
+
+    assert_eq!(
+        project.read(".agents/agents/reviewer.md"),
+        "---\nname: \"reviewer\"\ndescription: \"Reviews\"\nmainAgent: false\ntools: [read_file, run_command]\n---\nReview.\n"
+    );
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
 fn sync_path_scoped_rule_becomes_antigravity_glob_trigger() {
     let project = synced_project();
     let content = project.read(".agents/rules/scoped-fixture.md");

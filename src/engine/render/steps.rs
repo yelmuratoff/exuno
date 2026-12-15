@@ -524,6 +524,7 @@ pub(super) fn sync_subagents_step(
         "amazonq_json" => convert(s, Conversion::AgentAmazonqJson),
         "opencode_md" => convert(s, Conversion::AgentOpencodeMd),
         "kiro_md" => convert(s, Conversion::AgentKiroMd),
+        "antigravity_md" => convert(s, Conversion::AgentAntigravityMd),
         _ => {
             let extension = tool.value("targets.subagents.extension");
             let opts = RuleOptions {

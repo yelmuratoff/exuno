@@ -5,6 +5,7 @@
 ### Added
 
 - **MCP overlays**. `.ai/src/tools/<tool>/mcp.overlay.json` adjusts one tool's MCP servers without copying the shared `mcp.json`. Sync applies it as a JSON Merge Patch (RFC 7396) over the source the tool would otherwise use: a new ID adds a server, fields under an existing ID change only those fields, and `null` removes a server or a field. Codex, OpenCode and copied MCP files all take the merged result, and `exuno check` compares against it. See [how sync works](docs/guide/how-sync-works.md#where-each-setting-comes-from).
+- **Antigravity subagents**. Sync now writes `.ai/src/agents/` to `.agents/agents/` for Google Antigravity with `format: antigravity_md`. The converted file keeps `name` and `description`, adds `mainAgent: false`, and maps `tools` to Antigravity's own tool names. Antigravity has no separate search tool, so `Grep` and `Glob` become `run_command`. A tool with no Antigravity counterpart, such as `WebFetch` or an MCP tool, is dropped, because Antigravity can hang a subagent on a tool name it does not know. `model` is kept only when it is `inherit`, `flash` or `pro`. See [Antigravity custom subagents](https://antigravity.google/docs/subagents).
 
 ## 0.52.0
 

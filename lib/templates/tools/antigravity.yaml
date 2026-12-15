@@ -15,3 +15,8 @@ targets:
 
   commands:
     dest: ".agents/workflows"
+
+  # Custom agents load from .agents/agents/<name>.md: https://antigravity.google/docs/subagents
+  subagents:
+    dest: ".agents/agents"
+    format: antigravity_md
