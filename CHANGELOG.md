@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **MCP overlays**. `.ai/src/tools/<tool>/mcp.overlay.json` adjusts one tool's MCP servers without copying the shared `mcp.json`. Sync applies it as a JSON Merge Patch (RFC 7396) over the source the tool would otherwise use: a new ID adds a server, fields under an existing ID change only those fields, and `null` removes a server or a field. Codex, OpenCode and copied MCP files all take the merged result, and `exuno check` compares against it. See [how sync works](docs/guide/how-sync-works.md#where-each-setting-comes-from).
+
 ## 0.52.0
 
 ### Added

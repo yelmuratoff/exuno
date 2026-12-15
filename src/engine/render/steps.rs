@@ -17,7 +17,7 @@ use crate::engine::session::Session;
 use crate::engine::skill_tree;
 use crate::{
     Error, config::payload, engine::codex_toml, engine::file_ops, engine::json_keys,
-    engine::opencode_json, paths, project,
+    engine::mcp_overlay, engine::opencode_json, paths, project,
 };
 
 pub(super) fn sync_rules_step(
@@ -690,6 +690,7 @@ fn wire_tasks(s: &mut Session, dest: &str, text: &str, fragment: &str) -> Result
 struct Payload {
     settings: Option<String>,
     mcp: Option<String>,
+    mcp_label: &'static str,
     keyed_settings: bool,
     keyed_mcp: bool,
     hidden: Option<HiddenSkills>,
@@ -754,9 +755,12 @@ pub(super) fn sync_payloads_step(
     };
     let key = tool.value("targets.settings.hide_skills_key");
     let names = hidden_skills(run);
+    let mcp = source(s, "mcp", &dests.mcp);
+    let (mcp, mcp_label) = overlaid_mcp(s, tool, &dests.mcp, mcp)?;
     let sources = Payload {
         settings: source(s, "settings", &dests.settings),
-        mcp: source(s, "mcp", &dests.mcp),
+        mcp,
+        mcp_label,
         keyed_settings: !dests.settings.is_empty() && tools::keyed(s, tool, "settings"),
         keyed_mcp: !dests.mcp.is_empty() && tools::keyed(s, tool, "mcp"),
         hidden: (!key.is_empty() && !names.is_empty()).then(|| HiddenSkills {
@@ -874,7 +878,7 @@ fn sync_opencode_payload(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payloa
     guard_whole_file(s, tool, "settings", &dests.settings)?;
     match &p.mcp {
         Some(mcp) => {
-            let label = mcp_label(s, tool, mcp);
+            let label = p.mcp_label;
             compose_opencode(s, settings, mcp, &dests.settings, label)
         }
         None => file_ops::copy_file(s, settings, &dests.settings).map_err(|e| io(s, e)),
@@ -913,7 +917,7 @@ fn sync_copied_payloads(s: &mut Session, tool: &Tool, dests: &Dests, p: &Payload
             merge_keyed(s, &dests.mcp, &desired, &what)?;
         } else {
             guard_whole_file(s, tool, "mcp", &dests.mcp)?;
-            let label = mcp_label(s, tool, mcp);
+            let label = p.mcp_label;
             file_ops::copy_file_noted(s, mcp, &dests.mcp, label).map_err(|e| io(s, e))?;
         }
     }
@@ -939,6 +943,68 @@ fn write_joined(s: &mut Session, src: &str, dest: &str, text: String, joined: &s
 
 fn mcp_label(s: &Session, tool: &Tool, mcp: &str) -> &'static str {
     payload::describe_source(&s.tools_dir, &s.paths.root, mcp, &tool.slug, "mcp")
+}
+
+/// The MCP source a tool's payload pass reads and its label: `base` itself,
+/// or `base` with the tool's `mcp.overlay.json` merged in, staged under the
+/// overlay root at the overlay's repo-relative path.
+fn overlaid_mcp(
+    s: &mut Session,
+    tool: &Tool,
+    dest: &str,
+    base: Option<String>,
+) -> Result<(Option<String>, &'static str), Stop> {
+    let label = base.as_deref().map_or("", |path| mcp_label(s, tool, path));
+    if dest.is_empty() {
+        return Ok((base, label));
+    }
+    let Some(merged) = overlaid_mcp_bytes(s, tool, base.as_deref())? else {
+        return Ok((base, label));
+    };
+    let shown = s.display(&mcp_overlay_path(s, tool));
+    let staged = format!("{}/mcp/{shown}", paths::OVERLAY_ROOT);
+    s.ws.create_dir_all(&paths::parent(&staged))
+        .map_err(|e| io(s, e))?;
+    s.ws.write(&staged, merged).map_err(|e| io(s, e))?;
+    let label = match label {
+        "override" => "override + overlay",
+        "shared" => "shared + overlay",
+        "legacy" => "legacy + overlay",
+        "declared" => "declared + overlay",
+        "base" => "base + overlay",
+        _ => "overlay",
+    };
+    Ok((Some(staged), label))
+}
+
+pub(super) fn mcp_overlay_path(s: &Session, tool: &Tool) -> String {
+    format!("{}/{}/{}", s.tools_dir, tool.slug, mcp_overlay::FILE)
+}
+
+/// The bytes of `base` with the tool's `mcp.overlay.json` merged in, or
+/// `None` when the tool has no overlay.
+pub(super) fn overlaid_mcp_bytes(
+    s: &mut Session,
+    tool: &Tool,
+    base: Option<&str>,
+) -> Result<Option<Vec<u8>>, Stop> {
+    let overlay = mcp_overlay_path(s, tool);
+    if !s.ws.is_file(&overlay) {
+        return Ok(None);
+    }
+    let base_bytes = match base {
+        Some(path) => s.ws.read(path).map_err(|e| io(s, e))?,
+        None => Vec::new(),
+    };
+    let patch = s.ws.read(&overlay).map_err(|e| io(s, e))?;
+    let shown = s.display(&overlay);
+    let merged = mcp_overlay::apply(&base_bytes, &patch).map_err(|reason| {
+        s.log.error(&format!("Cannot apply {shown}: {reason}"));
+        s.log
+            .err("  • Fix the overlay, then re-run sync".to_string());
+        Stop(1)
+    })?;
+    Ok(Some(merged))
 }
 
 fn read_text(s: &mut Session, path: Option<&str>, what: &str) -> Result<String, Stop> {

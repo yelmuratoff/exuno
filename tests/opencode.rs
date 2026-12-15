@@ -58,6 +58,31 @@ fn opencode_per_tool_mcp_overrides_the_shared_source() {
 }
 
 #[test]
+fn opencode_mcp_overlay_adds_a_disabled_server_to_the_shared_source() {
+    let project = seeded();
+    write_shared_mcp(
+        &project,
+        "{\"mcpServers\":{\"shared\":{\"command\":\"shared\"}}}",
+    );
+    project.write(
+        ".ai/src/tools/opencode/mcp.overlay.json",
+        "{\"mcpServers\":{\"private\":{\"command\":\"private\",\"enabled\":false}}}\n",
+    );
+
+    project.exuno().arg("sync").assert().success();
+
+    let composed: serde_json::Value = serde_json::from_str(&project.read("opencode.json")).unwrap();
+    assert_eq!(
+        composed["mcp"]["shared"]["command"],
+        serde_json::json!(["shared"])
+    );
+    assert_eq!(
+        composed["mcp"]["private"]["enabled"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
 fn opencode_settings_owned_mcp_is_preserved_without_a_canonical_source() {
     let project = seeded();
     project.write(

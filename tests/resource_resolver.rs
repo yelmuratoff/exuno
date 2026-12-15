@@ -255,6 +255,144 @@ fn sync_mcp_label_is_base_when_nothing_overrides() {
         ));
 }
 
+// ── MCP overlay (.ai/src/tools/<tool>/mcp.overlay.json) ─────────────────────
+
+const SHARED_TWO_SERVERS: &str = "{\"mcpServers\":{\"kept\":{\"command\":\"kept-mcp\"},\"dropped\":{\"command\":\"dropped-mcp\"}}}\n";
+
+#[test]
+fn mcp_overlay_merges_over_the_shared_source_for_its_tool_only() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["claude", "cursor"]);
+    project.write(".ai/src/mcp.json", SHARED_TWO_SERVERS);
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{\"kept\":{\"disabled_tools\":[\"version\"]},\"dropped\":null,\"added\":{\"command\":\"added-mcp\"}}}\n",
+    );
+
+    project.exuno().arg("sync").assert().success();
+
+    let cursor: serde_json::Value =
+        serde_json::from_str(&project.read(".cursor/mcp.json")).unwrap();
+    assert_eq!(
+        cursor,
+        serde_json::json!({"mcpServers": {
+            "kept": {"command": "kept-mcp", "disabled_tools": ["version"]},
+            "added": {"command": "added-mcp"}
+        }})
+    );
+    let claude = project.read(".mcp.json");
+    assert!(claude.contains("dropped-mcp"));
+    assert!(!claude.contains("added-mcp"));
+}
+
+#[test]
+fn mcp_overlay_applies_over_a_per_tool_override() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["cursor"]);
+    project.write(".ai/src/mcp.json", SHARED_TWO_SERVERS);
+    project.write(
+        ".ai/src/tools/cursor/mcp.json",
+        "{\"mcpServers\":{\"own\":{\"command\":\"own-mcp\"}}}\n",
+    );
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{\"own\":{\"args\":[\"--quiet\"]}}}\n",
+    );
+
+    project.exuno().arg("sync").assert().success();
+
+    let cursor: serde_json::Value =
+        serde_json::from_str(&project.read(".cursor/mcp.json")).unwrap();
+    assert_eq!(
+        cursor,
+        serde_json::json!({"mcpServers": {"own": {"command": "own-mcp", "args": ["--quiet"]}}})
+    );
+}
+
+#[test]
+fn sync_labels_an_overlaid_mcp_source() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["cursor"]);
+    project.write(".ai/src/mcp.json", SHARED_TWO_SERVERS);
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{}}\n",
+    );
+
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            ".ai/src/tools/cursor/mcp.overlay.json → .cursor/mcp.json (shared + overlay)",
+        ));
+}
+
+#[test]
+fn sync_refuses_an_mcp_overlay_that_is_not_a_json_object() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["cursor"]);
+    project.write(".ai/src/mcp.json", SHARED_TWO_SERVERS);
+    project.write(".ai/src/tools/cursor/mcp.overlay.json", "{ not json\n");
+
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Cannot apply .ai/src/tools/cursor/mcp.overlay.json",
+        ));
+    assert!(!project.exists(".cursor/mcp.json"));
+}
+
+#[test]
+fn mcp_overlay_reaches_the_codex_config() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["codex"]);
+    project.write(
+        ".ai/src/mcp.json",
+        "{\"mcpServers\":{\"hound\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp\"}}}\n",
+    );
+    project.write(
+        ".ai/src/tools/codex/mcp.overlay.json",
+        "{\"mcpServers\":{\"hound\":{\"disabled_tools\":[\"version\"]}}}\n",
+    );
+
+    project.exuno().arg("sync").assert().success();
+
+    let config = project.read(".codex/config.toml");
+    assert!(config.contains("[mcp_servers.hound]"));
+    assert!(config.contains("disabled_tools = [\"version\"]"));
+}
+
+#[test]
+fn check_passes_after_a_sync_with_an_mcp_overlay() {
+    let project = Project::empty();
+    init(&project);
+    project.enable_tools(&["cursor"]);
+    project.write(".ai/src/mcp.json", SHARED_TWO_SERVERS);
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{\"dropped\":null}}\n",
+    );
+
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("check").assert().success();
+
+    project.write(
+        ".ai/src/tools/cursor/mcp.overlay.json",
+        "{\"mcpServers\":{\"kept\":null}}\n",
+    );
+    project.exuno().arg("check").assert().failure();
+}
+
 #[test]
 fn opencode_hooks_fall_back_to_the_native_base_plugin() {
     let project = Project::empty();
