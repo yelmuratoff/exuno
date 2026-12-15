@@ -10,6 +10,7 @@ pub mod gitignore;
 pub mod json_keys;
 pub mod keyed;
 pub mod manifests;
+pub mod mcp_overlay;
 pub mod opencode_json;
 pub mod overlay;
 pub mod render;

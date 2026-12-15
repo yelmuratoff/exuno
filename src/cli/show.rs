@@ -7,6 +7,7 @@ use super::customize::{VALID_RESOURCES, unknown_resource};
 use super::put;
 use crate::config::payload::{self, Source};
 use crate::config::tool::Tool;
+use crate::engine::mcp_overlay;
 use crate::output::help::{Help, Section};
 use crate::output::style::Style;
 use crate::paths::ENGINE_ROOT;
@@ -337,8 +338,24 @@ impl Show<'_> {
             let shown = format!("  base:      {}", base.shown());
             text.push_str(&format!("{}\n", style.dim(&shown)));
         }
+        let overlay = (resource == "mcp")
+            .then(|| project.user_tools_dir().join(slug).join(mcp_overlay::FILE))
+            .filter(|path| path.is_file());
+        let mut bytes = effective.bytes()?;
+        if let Some(overlay) = &overlay {
+            let shown = format!("  overlay:   {}", overlay.disk_text());
+            text.push_str(&format!("{}\n", style.dim(&shown)));
+            let patch = std::fs::read(overlay).map_err(|e| Error::io(overlay, e))?;
+            bytes = match mcp_overlay::apply(&bytes, &patch) {
+                Ok(merged) => merged,
+                Err(reason) => {
+                    let shown = overlay.disk_text();
+                    return self.error(err, &format!("Cannot apply {shown}: {reason}"));
+                }
+            };
+        }
         text.push('\n');
-        self.listing(out, &text, &effective.bytes()?)
+        self.listing(out, &text, &bytes)
     }
 }
 #[cfg(all(test, unix))]

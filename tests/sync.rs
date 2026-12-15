@@ -431,6 +431,32 @@ fn sync_rejects_different_mcp_sources_at_one_destination() {
 }
 
 #[test]
+fn sync_compares_overlaid_mcp_sources_at_one_destination() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude", "minimax"]);
+    project.write(
+        ".ai/src/mcp.json",
+        "{\"mcpServers\":{\"docs\":{\"type\":\"http\",\"url\":\"https://example.com/mcp\"}}}\n",
+    );
+    let overlay = "{\"mcpServers\":{\"docs\":{\"headers\":{\"X\":\"1\"}}}}\n";
+    project.write(".ai/src/tools/minimax/mcp.overlay.json", overlay);
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "MCP destination .mcp.json is shared by claude",
+        ));
+    assert!(!project.exists(".mcp.json"));
+
+    project.write(".ai/src/tools/claude/mcp.overlay.json", overlay);
+    project.exuno().arg("sync").assert().success();
+    let written: serde_json::Value = serde_json::from_str(&project.read(".mcp.json")).unwrap();
+    assert_eq!(written["mcpServers"]["docs"]["headers"]["X"], "1");
+}
+
+#[test]
 fn sync_claude_minimax_and_opencode_keep_their_mcp_outputs() {
     let project = Project::seeded(&[]);
     project.enable_tools(&["claude", "minimax", "opencode"]);
