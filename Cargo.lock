@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "exuno"
-version = "0.52.0"
+version = "0.53.0"
 dependencies = [
  "assert_cmd",
  "include_dir",
