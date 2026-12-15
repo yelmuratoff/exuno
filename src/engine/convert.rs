@@ -26,7 +26,7 @@ pub fn parse_frontmatter(source: &[u8]) -> Frontmatter {
 
     for line in text::lines(source) {
         if !done {
-            let bare = line.strip_suffix(b"\r").unwrap_or(line);
+            let bare = without_cr(line);
             if bare == b"---" && !in_frontmatter {
                 in_frontmatter = true;
                 continue;
@@ -47,6 +47,10 @@ pub fn parse_frontmatter(source: &[u8]) -> Frontmatter {
         fm.body.push(b'\n');
     }
     fm
+}
+
+fn without_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 fn parse_frontmatter_line(
@@ -99,12 +103,19 @@ fn parse_frontmatter_line(
     }
 }
 
-/// A YAML block scalar header: `|` or `>`, then an optional `-` or `+`.
+/// A YAML block scalar header: `|` or `>`, then an optional indentation
+/// indicator `1`-`9` and an optional `-` or `+`, in either order.
 fn is_block_indicator(rest: &[u8]) -> bool {
-    matches!(
-        text::trim_end_space(rest),
-        b"|" | b"|-" | b"|+" | b">" | b">-" | b">+"
-    )
+    let indent = |b: &u8| (b'1'..=b'9').contains(b);
+    let chomp = |b: &u8| matches!(b, b'-' | b'+');
+    match text::trim_end_space(rest) {
+        [b'|' | b'>'] => true,
+        [b'|' | b'>', flag] => indent(flag) || chomp(flag),
+        [b'|' | b'>', first, second] => {
+            (indent(first) && chomp(second)) || (chomp(first) && indent(second))
+        }
+        _ => false,
+    }
 }
 
 /// `^[[:space:]]+-[[:space:]]+(.*)`.
@@ -133,6 +144,7 @@ fn inline_list(rest: &[u8]) -> Option<&[u8]> {
 pub fn read_field(source: &[u8], field: &str) -> Vec<u8> {
     let mut in_frontmatter = false;
     for line in text::lines(source) {
+        let line = without_cr(line);
         if !in_frontmatter {
             if line != b"---" {
                 return Vec::new();
@@ -478,16 +490,17 @@ pub fn command_to_skill(name: &str, source: &[u8]) -> Vec<u8> {
     let mut fm_seen = false;
     let mut body_started = false;
     for (index, line) in text::lines(source).into_iter().enumerate() {
-        if index == 0 && line == b"---" {
+        let bare = without_cr(line);
+        if index == 0 && bare == b"---" {
             in_fm = true;
             continue;
         }
-        if in_fm && line == b"---" {
+        if in_fm && bare == b"---" {
             in_fm = false;
             fm_seen = true;
             continue;
         }
-        if in_fm || (!body_started && line.is_empty() && fm_seen) {
+        if in_fm || (!body_started && bare.is_empty() && fm_seen) {
             continue;
         }
         body_started = true;
@@ -551,13 +564,33 @@ mod tests {
 
     #[test]
     fn every_block_scalar_indicator_starts_a_multiline_description() {
-        for indicator in ["|", "|-", "|+", ">-", ">+"] {
+        for indicator in ["|", "|-", "|+", ">-", ">+", "|2", ">-2", "|2-", ">1+"] {
             let source =
                 format!("---\ndescription: {indicator}\n  Reviews\n  code\nname: r\n---\n");
             let fm = parse_frontmatter(source.as_bytes());
             assert_eq!(fm.description, b"Reviews code", "indicator {indicator}");
             assert_eq!(fm.name, b"r", "indicator {indicator}");
         }
+        for literal in ["|0", "|22", "|--", "|x"] {
+            let fm = parse_frontmatter(format!("---\ndescription: {literal}\n---\n").as_bytes());
+            assert_eq!(fm.description, literal.as_bytes(), "literal {literal}");
+        }
+    }
+
+    #[test]
+    fn read_field_reads_crlf_frontmatter() {
+        let src = b"---\r\nname: reviewer\r\ndisable-model-invocation: true\r\n---\r\nBody\r\n";
+        assert_eq!(read_field(src, "name"), b"reviewer");
+        assert_eq!(read_field(src, "disable-model-invocation"), b"true");
+    }
+
+    #[test]
+    fn a_crlf_command_becomes_a_skill_without_its_frontmatter() {
+        let src = b"---\r\ndescription: >\r\n  Review the diff\r\n  before a merge.\r\n---\r\n\r\nGo.\r\n";
+        assert_eq!(
+            String::from_utf8(command_to_skill("review", src)).unwrap(),
+            "---\nname: \"command-review\"\ndescription: >-\n  Review the diff before a merge.\n---\n\nGo.\r\n"
+        );
     }
 
     #[test]
