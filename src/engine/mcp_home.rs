@@ -7,7 +7,9 @@ use serde_json::Value;
 /// under `home`, or `None` when `source` is not JSON or holds no such value.
 pub fn expand(source: &[u8], home: &str) -> Option<Vec<u8>> {
     let mut doc: Value = serde_json::from_slice(source).ok()?;
-    if !expand_value(&mut doc, home.trim_end_matches('/')) {
+    let prefix = home.trim_end_matches('/');
+    let bare = if prefix.is_empty() { home } else { prefix };
+    if !expand_value(&mut doc, prefix, bare) {
         return None;
     }
     let mut out = serde_json::to_vec_pretty(&doc).expect("JSON value serializes");
@@ -15,7 +17,7 @@ pub fn expand(source: &[u8], home: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn expand_value(value: &mut Value, home: &str) -> bool {
+fn expand_value(value: &mut Value, prefix: &str, bare: &str) -> bool {
     match value {
         Value::String(text) => {
             let Some(rest) = text
@@ -24,15 +26,19 @@ fn expand_value(value: &mut Value, home: &str) -> bool {
             else {
                 return false;
             };
-            *text = format!("{home}{rest}");
+            *text = if rest.is_empty() {
+                bare.to_string()
+            } else {
+                format!("{prefix}{rest}")
+            };
             true
         }
-        Value::Array(items) => items
-            .iter_mut()
-            .fold(false, |changed, item| expand_value(item, home) | changed),
-        Value::Object(fields) => fields
-            .values_mut()
-            .fold(false, |changed, field| expand_value(field, home) | changed),
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            expand_value(item, prefix, bare) | changed
+        }),
+        Value::Object(fields) => fields.values_mut().fold(false, |changed, field| {
+            expand_value(field, prefix, bare) | changed
+        }),
         _ => false,
     }
 }
@@ -90,6 +96,15 @@ mod tests {
                 "enabled": false,
                 "timeout": 900
             }}}))
+        );
+    }
+
+    #[test]
+    fn keeps_the_root_when_home_is_the_filesystem_root() {
+        let source = json!({"mcpServers": {"s": {"command": "~/bin/srv", "env": {"ROOT": "~"}}}});
+        assert_eq!(
+            expanded(source, "/"),
+            Some(json!({"mcpServers": {"s": {"command": "/bin/srv", "env": {"ROOT": "/"}}}}))
         );
     }
 

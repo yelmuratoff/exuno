@@ -1005,7 +1005,9 @@ pub(super) fn prepared_mcp_bytes(
     let merged = overlaid_mcp_bytes(s, tool, base)?;
     let overlay = merged.is_some();
     let home = match s.paths.home() {
-        Some(home) if s.paths.root_is_home() => home.to_string(),
+        Some(home) if s.paths.root_is_home() || !tool.value("profile_home").is_empty() => {
+            home.to_string()
+        }
         _ => return Ok(merged.map(|bytes| PreparedMcp { bytes, overlay })),
     };
     let bytes = match (merged, base) {

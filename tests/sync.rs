@@ -470,18 +470,49 @@ fn sync_spells_out_tilde_mcp_paths_in_a_config_home() {
         .args(["sync", "--only", "codex"])
         .assert()
         .success();
-    let config = project.read(".codex/config.toml");
-    assert!(
-        config.contains(&format!("command = \"{home}/bin/srv\"")),
-        "{config}"
+    let config: toml_edit::DocumentMut = project.read(".codex/config.toml").parse().unwrap();
+    let server = &config["mcp_servers"]["local"];
+    assert_eq!(
+        server["command"].as_str(),
+        Some(format!("{home}/bin/srv").as_str())
     );
-    assert!(config.contains(&format!("\"{home}/data\"")), "{config}");
-    assert!(config.contains("\"--dir=~/x\""), "{config}");
-    assert!(
-        config.contains(&format!("\"ROOT\" = \"{home}\"")),
-        "{config}"
-    );
+    let args: Vec<_> = server["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|arg| arg.as_str())
+        .collect();
+    assert_eq!(args, [format!("{home}/data").as_str(), "--dir=~/x"]);
+    assert_eq!(server["env"]["ROOT"].as_str(), Some(home.as_str()));
     assert_eq!(project.read(".ai/src/mcp.json"), TILDE_MCP);
+}
+
+#[test]
+fn sync_spells_out_tilde_mcp_paths_in_a_profile_home_of_a_repository() {
+    let project = Project::seeded(&[]);
+    project.enable_tools(&["claude"]);
+    project.write(".ai/src/mcp.json", TILDE_MCP);
+    project
+        .exuno()
+        .args(["profile", "add", "hub", "--tools", "claude"])
+        .assert()
+        .success();
+    let home = tempfile::tempdir().unwrap();
+    let home_path = home.path().to_str().unwrap().to_string();
+    project
+        .exuno()
+        .env("HOME", home.path())
+        .args(["sync", "--only", "claude,claude-hub"])
+        .assert()
+        .success();
+    assert_eq!(project.read(".mcp.json"), TILDE_MCP);
+    let profile: serde_json::Value =
+        serde_json::from_str(&project.read(".claude-hub/.mcp.json")).unwrap();
+    assert_eq!(
+        profile["mcpServers"]["local"]["command"],
+        format!("{home_path}/bin/srv")
+    );
+    assert_eq!(profile["mcpServers"]["local"]["env"]["ROOT"], home_path);
 }
 
 #[test]
