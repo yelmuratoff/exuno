@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::Error;
 use crate::task::host::Host;
+use crate::task::supervised::LimitOverrides;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Parsed {
@@ -23,6 +24,7 @@ pub(super) enum Action {
     },
     Status,
     Supervise {
+        limits: LimitOverrides,
         host: String,
         cents: u32,
         launch: bool,
@@ -71,8 +73,6 @@ pub(super) enum Action {
     },
 }
 
-const DEFAULT_VERIFY_TIMEOUT_SECS: u64 = 1200;
-
 enum Arity {
     Flag,
     One,
@@ -85,6 +85,11 @@ fn arity(name: &str) -> Arity {
         "--bundle"
         | "--host"
         | "--budget-cents"
+        | "--max-calls"
+        | "--max-fixes"
+        | "--max-restarts"
+        | "--verify-timeout"
+        | "--agent-timeout"
         | "--cwd"
         | "--slug"
         | "--verify"
@@ -164,14 +169,32 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                 })
                 .transpose()?;
             let launch = take_flag(&mut options, "--launch-agent");
-            reject_leftovers(command, &options, rest)?;
             if command == "supervise" {
+                let mut limit = |name: &str| {
+                    take_one(&mut options, name)
+                        .map(|s| {
+                            s.parse().map_err(|_| {
+                                usage(format!("{name} requires a nonnegative integer"))
+                            })
+                        })
+                        .transpose()
+                };
+                let limits = LimitOverrides {
+                    max_calls: limit("--max-calls")?,
+                    max_fixes: limit("--max-fixes")?,
+                    max_restarts: limit("--max-restarts")?,
+                    verify_timeout: limit("--verify-timeout")?,
+                    agent_timeout: limit("--agent-timeout")?,
+                };
+                reject_leftovers(command, &options, rest)?;
                 Action::Supervise {
+                    limits,
                     host: host.ok_or_else(|| usage("supervise needs --host"))?,
                     cents: cents.ok_or_else(|| usage("supervise needs --budget-cents"))?,
                     launch,
                 }
             } else {
+                reject_leftovers(command, &options, rest)?;
                 Action::Run {
                     host,
                     cents,
@@ -220,7 +243,7 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                 Some(value) => value
                     .parse()
                     .map_err(|_| usage(format!("--timeout needs a whole number, got {value}")))?,
-                None => DEFAULT_VERIFY_TIMEOUT_SECS,
+                None => crate::task::verify::DEFAULT_TIMEOUT_SECS,
             };
             Action::Verify { timeout }
         }
@@ -627,7 +650,7 @@ mod tests {
     fn verify_reads_its_timeout() {
         assert_eq!(
             parse(&words(&["verify"])).unwrap().action,
-            Action::Verify { timeout: 1200 }
+            Action::Verify { timeout: 3600 }
         );
         assert_eq!(
             parse(&words(&["verify", "--timeout", "30"]))

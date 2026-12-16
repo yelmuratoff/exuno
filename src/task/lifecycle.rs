@@ -341,7 +341,10 @@ pub(super) fn approve_plan_with_calls(
     };
     let mut tasks = approved_tasks(&state, &text, spec.as_deref())?;
     if state.supervised() {
-        require_capacity(&tasks, calls)?;
+        let limits = super::supervised::execution(&state)?
+            .limits
+            .unwrap_or_default();
+        require_capacity(&tasks, calls, limits.max_calls)?;
     }
     let to = settle(&state, to, &tasks);
     let mut next = state.clone();
@@ -394,16 +397,16 @@ pub(super) fn approve_plan_with_calls(
     })
 }
 
-fn require_capacity(tasks: &[Task], calls: u64) -> Result<(), Error> {
+fn require_capacity(tasks: &[Task], calls: u64, limit: u64) -> Result<(), Error> {
     let unfinished = tasks
         .iter()
         .filter(|t| t.status != TaskStatus::Done)
         .count() as u64;
     let required = unfinished * 2 + 1;
-    let available = super::runner::MAX_CALLS.saturating_sub(calls);
+    let available = limit.saturating_sub(calls);
     if required > available {
         return Err(Error::TaskUsage(format!(
-            "plan needs at least {required} agent calls but only {available} remain. Split the plan before approval"
+            "plan needs at least {required} agent calls but only {available} remain. Split the plan or change --max-calls with task supervise before approval"
         )));
     }
     Ok(())
@@ -638,6 +641,7 @@ mod tests {
         let mut state = State::new("id", "slug", "true");
         state.schema_version = SUPERVISED_SCHEMA;
         state.execution = Some(ExecutionTerms {
+            limits: None,
             host: "claude".into(),
             budget: 500,
             launch: false,
@@ -650,6 +654,15 @@ mod tests {
             task.commit = Some(task.id.clone());
         }
         state
+    }
+
+    #[test]
+    fn existing_approvals_keep_their_original_execution_terms() {
+        let state = completed();
+        let original = r#"{"host":"claude","budget":500,"launch":false,"branch":"feature"}"#;
+        let terms: ExecutionTerms = serde_json::from_str(original).unwrap();
+        assert_eq!(state.execution.as_ref(), Some(&terms));
+        assert_eq!(serde_json::to_string(&terms).unwrap(), original);
     }
 
     #[test]
@@ -682,14 +695,14 @@ mod tests {
     #[test]
     fn approval_reserves_calls_after_prior_attempts() {
         let mut tasks = completed().tasks;
-        let limit = super::super::runner::MAX_CALLS;
-        assert!(require_capacity(&tasks, limit).is_err());
-        require_capacity(&tasks, limit - 1).unwrap();
+        let limit = 10;
+        assert!(require_capacity(&tasks, limit, limit).is_err());
+        require_capacity(&tasks, limit - 1, limit).unwrap();
         tasks[0].status = TaskStatus::InProgress;
-        assert!(require_capacity(&tasks, limit - 2).is_err());
-        require_capacity(&tasks, limit - 3).unwrap();
+        assert!(require_capacity(&tasks, limit - 2, limit).is_err());
+        require_capacity(&tasks, limit - 3, limit).unwrap();
         tasks[1].status = TaskStatus::Pending;
-        assert!(require_capacity(&tasks, limit - 4).is_err());
-        require_capacity(&tasks, limit - 5).unwrap();
+        assert!(require_capacity(&tasks, limit - 4, limit).is_err());
+        require_capacity(&tasks, limit - 5, limit).unwrap();
     }
 }

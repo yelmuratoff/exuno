@@ -196,7 +196,7 @@ pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String 
             Phase::Blocked => {
                 let reason = blocked_reason(bundle);
                 return format!(
-                    "Blocked: {reason}. If the budget ran out, stay blocked and follow long-task recovery for a budget increase. Otherwise resolve the blocker, asking only if needed, then run exuno task resume --bundle \"{dir}\"."
+                    "Blocked: {reason}. If the budget or a limit ran out, use task supervise to change it and obtain fresh plan approval. Otherwise resolve the blocker, asking only if needed, then run exuno task resume --bundle \"{dir}\"."
                 );
             }
             _ => {}

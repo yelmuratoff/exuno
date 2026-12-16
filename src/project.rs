@@ -130,7 +130,7 @@ impl Project {
         Ok(slugs)
     }
 
-    fn config_text(&self) -> Result<Option<String>, Error> {
+    pub(crate) fn config_text(&self) -> Result<Option<String>, Error> {
         match &self.config_path {
             None => Ok(None),
             Some(path) => std::fs::read_to_string(path)

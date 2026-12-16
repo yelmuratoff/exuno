@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.55.0
+
+### Added
+
+- **Configurable task limits**. Set project defaults in `tasks.limits` in `.ai/exuno.yaml` or override them for a bundle with `exuno task supervise`. You can change limits while a plan awaits approval or a run is blocked. Approving the revised limits keeps prior spending and step counters. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/0.55.0/docs/guide/tasks.md#supervised-execution).
+
+### Changed
+
+- **Supervised runs**. The defaults now allow 500 calls per bundle, 15 fixes and five restarts per task, and 60 minutes per verification. Final review has its own fix and restart allowances. Agent calls still default to 20 minutes. Bundles without saved limits use these defaults on their next run.
+- **Task prompts**. Builders and reviewers receive the spec, shared plan introduction and assigned task, with a path to look up dependencies. Put shared rules before the first task heading. Exuno sends the full plan for final review, its fixes and plans with shared headings between or after tasks.
+
 ## 0.54.0
 
 ### Added

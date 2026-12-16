@@ -179,7 +179,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | Command | What it does |
 | --- | --- |
 | `task init --slug <slug> --verify <command>` | Creates a bundle with a starter `spec.md` and `plan.md`, and prints its path. The slug is lowercase letters, digits and single hyphens |
-| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent]` | Selects a host and budget before plan submission. While blocked for lack of funds, raise the total and request plan approval again |
+| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent] [--max-calls N] [--max-fixes N] [--max-restarts N] [--verify-timeout SECONDS] [--agent-timeout SECONDS]` | Sets the [execution limits](tasks.md#supervised-execution) and budget. Changes require plan approval |
 | `task run --bundle <dir>` | Runs the approved plan on a clean feature branch. Uses the host and total budget set before plan approval. See [supervised execution](tasks.md#supervised-execution) |
 | `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |
@@ -187,7 +187,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
 | `task publish --bundle <dir>` | Sends a supervised task’s approved revision to its approved origin branch and checks the remote before marking the task done |
 | `task next` | Marks the next task in progress and prints its id |
-| `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 1200 seconds |
+| `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 3600 seconds |
 | `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |
 | `task checkpoint --task <id> --message <subject> --paths <path>...` | Commits the named paths for a done task. Refuses on `main` and `master` |
 | `task block --reason <text>` / `task resume` | Parks a task that waits for you, and takes it up again |

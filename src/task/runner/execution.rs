@@ -1,7 +1,5 @@
 use super::*;
 
-const MAX_FIXES: u64 = 5;
-
 impl Job {
     pub(super) fn execute(&mut self, call: &mut Call) -> Result<Output, Error> {
         self.check_interrupted()?;
@@ -36,6 +34,7 @@ impl Job {
             if self.data.task.as_deref() != Some(id) {
                 self.data.task = Some(id.to_owned());
                 self.data.fixes = 0;
+                self.data.restarts = 0;
                 self.data.feedback = None;
                 self.data.stage = if finalizing {
                     Stage::Verify
@@ -72,7 +71,11 @@ impl Job {
             }
             self.data.pending = true;
             self.save()?;
-            let verified = verify::tracked(call, TIMEOUT, Some(&self.file.with_extension("pid")));
+            let verified = verify::tracked(
+                call,
+                self.limits.verify_timeout,
+                Some(&self.file.with_extension("pid")),
+            );
             self.data.pending = false;
             self.save()?;
             let verified = verified?;
@@ -98,10 +101,11 @@ impl Job {
 
     fn fix(&mut self, feedback: &str) -> Result<(), Error> {
         let count = self.data.fixes;
-        if count >= MAX_FIXES {
-            return Err(Error::task_internal(
-                "review or verification still failing after five fixes",
-            ));
+        if count >= self.limits.max_fixes {
+            return Err(Error::task_internal(format!(
+                "review or verification still failing after {} fixes",
+                self.limits.max_fixes
+            )));
         }
         self.data.fixes = count + 1;
         self.data.stage = Stage::Build;
@@ -127,7 +131,7 @@ impl Job {
         }
         let files = self.review_paths(id)?;
         if !has_evidence(verdict, &files) {
-            if self.data.restarts >= MAX_RESTARTS {
+            if self.data.restarts >= self.limits.max_restarts {
                 return Err(Error::TaskProofMissing(
                     "reviewer must provide evidence for a changed file".into(),
                 ));
@@ -164,6 +168,18 @@ impl Job {
         let dir = self.bundle.dir();
         let spec = fs::read_to_string(dir.join("spec.md")).map_err(Error::task_internal)?;
         let plan = fs::read_to_string(dir.join("plan.md")).map_err(Error::task_internal)?;
+        let plan = if id != "final"
+            && let Some(section) = crate::task::plan::task_excerpt(&plan, id)?
+        {
+            format!(
+                "For dependencies, read the referenced tasks in {}.\n{}{}",
+                dir.join("plan.md").display(),
+                section.preamble,
+                section.text
+            )
+        } else {
+            plan
+        };
         let role = if review {
             "Independent reviewer. Read only. Inspect every changed file and the diff for requirements, bugs, regressions and missing tests. If correct, start with the exact line APPROVED. On a separate line write Evidence: <changed path> — <specific observation about the behavior you checked>. Cite a literal repository-relative path from the review list, without quotes. HEAD denotes an empty net diff. Otherwise start with the exact line CHANGES and give actionable findings below it."
         } else {
@@ -221,7 +237,7 @@ impl Job {
 
     fn retry(&mut self) -> Result<(), Error> {
         let restarts = self.data.restarts;
-        if restarts >= MAX_RESTARTS {
+        if restarts >= self.limits.max_restarts {
             self.data.pending = false;
             self.save()?;
             return Err(Error::task_internal("child retry limit reached"));
@@ -248,7 +264,7 @@ impl Job {
                 ));
             }
             let calls = self.data.calls;
-            if calls >= MAX_CALLS {
+            if calls >= self.limits.max_calls {
                 return Err(Error::task_internal("agent call limit reached"));
             }
             let remaining = self.data.remaining;
@@ -260,7 +276,7 @@ impl Job {
                 * 2;
             let slots =
                 future + u32::from(!review) + u32::from(state.phase == Phase::Executing) + 1;
-            let reserve = if self.data.restarts < MAX_RESTARTS && remaining > 1 {
+            let reserve = if self.data.restarts < self.limits.max_restarts && remaining > 1 {
                 2
             } else {
                 1
@@ -281,7 +297,7 @@ impl Job {
                 review,
                 prompt,
                 cents: cap,
-                timeout: TIMEOUT,
+                timeout: self.limits.agent_timeout,
             });
             match reply {
                 Err(Error::TaskAuthentication) => {
@@ -297,7 +313,7 @@ impl Job {
                     return Err(Error::TaskBudgetExceeded { cents });
                 }
                 Err(error) => {
-                    if self.data.restarts >= MAX_RESTARTS {
+                    if self.data.restarts >= self.limits.max_restarts {
                         self.data.pending = false;
                         self.save()?;
                         return Err(error);

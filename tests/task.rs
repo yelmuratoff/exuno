@@ -3299,7 +3299,9 @@ fn supervised_budget_extension_keeps_the_push_gate_until_reapproval() {
     assert_eq!(
         state()["execution"],
         serde_json::json!({
-            "host": "claude", "branch": "feature", "budget": 500, "launch": false
+            "host": "claude", "branch": "feature", "budget": 500, "launch": false,
+            "limits": {"max_calls": 500, "max_fixes": 15, "max_restarts": 5,
+                       "agent_timeout": 1200, "verify_timeout": 3600}
         })
     );
     assert!(ok(&["submit-plan"]).contains("500 cents total"));
@@ -3364,19 +3366,98 @@ fn supervised_execution_settings_cannot_change_after_approval() {
 }
 
 #[test]
+fn project_limits_are_overridden_by_flags_and_frozen_for_recovery() {
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "project-limits");
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    let config = ".ai/exuno.yaml";
+    repo.write(config, "tasks:\n  limits:\n    max_calls: many\n");
+    let invalid = run(&dir, SUPERVISE);
+    assert!(!invalid.status.success());
+    assert!(stderr(&invalid).contains("tasks.limits.max_calls"));
+    repo.write(config, "tasks:\n  limits:\n    max_calls: 20\n    max_fixes: 2\n    max_restarts: 0\n    verify_timeout: 123\n    agent_timeout: 456\n");
+    let mut args = SUPERVISE.to_vec();
+    args.extend(["--max-calls", "10"]);
+    assert!(run(&dir, &args).status.success());
+    let limits = serde_json::json!({
+        "max_calls": 10, "max_fixes": 2, "max_restarts": 0,
+        "verify_timeout": 123, "agent_timeout": 456
+    });
+    assert_eq!(
+        read_json(&dir.join("state.json"))["execution"]["limits"],
+        limits
+    );
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    repo.write(config, "tasks:\n  limits:\n    max_calls: 900\n");
+    assert!(run(&dir, &["next"]).status.success());
+    assert_eq!(
+        read_json(&dir.join("state.json"))["execution"]["limits"],
+        limits
+    );
+}
+
+#[test]
+fn custom_limits_bind_approval_and_control_capacity() {
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "custom-limits");
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    let configure = |calls: &str| {
+        run(
+            &dir,
+            &[
+                "supervise",
+                "--host",
+                "codex",
+                "--budget-cents",
+                "0",
+                "--max-calls",
+                calls,
+                "--max-fixes",
+                "0",
+                "--max-restarts",
+                "2",
+                "--verify-timeout",
+                "900",
+                "--agent-timeout",
+                "1800",
+            ],
+        )
+    };
+    assert!(!configure("0").status.success());
+    assert!(configure("6").status.success());
+    assert!(run(&dir, &["submit-plan"]).status.success());
+    assert!(stderr(&run(&dir, &["approve", "plan"])).contains("only 6 remain"));
+    let path = dir.join("state.json");
+    assert!(configure("7").status.success());
+    let summary = stdout(&run(&dir, &["resume-context"]));
+    for term in ["7 calls", "0 fixes", "2 restarts", "900s", "1800s"] {
+        assert!(summary.contains(term), "{summary}");
+    }
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    assert!(!configure("8").status.success());
+    let mut state = read_json(&path);
+    state["execution"]["limits"]["max_calls"] = Value::from(8);
+    fs::write(&path, state.to_string()).unwrap();
+    assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+}
+
+#[test]
 fn supervised_approval_reserves_calls_for_every_worker_reviewer_and_final_review() {
     let repo = temp_repo();
     repo.git(&["switch", "-c", "feature"]);
     let dir = bundle(&repo, "limits");
-    let plan = (1..=49)
+    let plan = (1..=249)
         .map(|id| format!("### Task {id}: Change\n"))
         .collect::<String>();
-    fs::write(dir.join("plan.md"), format!("{plan}### Task 50: More\n")).unwrap();
+    fs::write(dir.join("plan.md"), format!("{plan}### Task 250: More\n")).unwrap();
     assert!(run(&dir, SUPERVISE).status.success());
     assert!(run(&dir, &["submit-plan"]).status.success());
     let rejected = run(&dir, &["approve", "plan"]);
     assert_eq!(rejected.status.code(), Some(2));
-    assert!(stderr(&rejected).contains("101 agent calls"));
+    assert!(stderr(&rejected).contains("501 agent calls"));
     assert_eq!(
         read_json(&dir.join("state.json"))["phase"],
         "awaiting_plan_approval"

@@ -26,7 +26,7 @@ pub const HELP: Help = Help {
     tagline: "carry a planned agent task across context resets",
     synopsis: &[
         "task init --slug <slug> --verify <command>",
-        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent]",
+        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent] [limits]",
         "task run --bundle <dir>",
         "task recover",
         "task status",
@@ -70,6 +70,31 @@ pub const HELP: Help = Help {
                     "Where to look for the repository; default: the working directory",
                 ),
                 ("-h, --help", "Show this help"),
+            ],
+        },
+        Section {
+            title: "SUPERVISE LIMITS",
+            entries: &[
+                (
+                    "--max-calls <n>",
+                    "Total calls per bundle, including retries (default 500)",
+                ),
+                (
+                    "--max-fixes <n>",
+                    "Fixes per task and final review (default 15)",
+                ),
+                (
+                    "--max-restarts <n>",
+                    "Restarts per task and final review (default 5)",
+                ),
+                (
+                    "--verify-timeout <seconds>",
+                    "Time per verification (default 3600)",
+                ),
+                (
+                    "--agent-timeout <seconds>",
+                    "Time per agent call (default 1200)",
+                ),
             ],
         },
         Section {
@@ -260,10 +285,11 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
     match action {
         Action::Help => unreachable!("run prints the help before it executes anything"),
         Action::Supervise {
+            limits,
             host,
             cents,
             launch,
-        } => task::supervised::enable(call, host, cents, launch),
+        } => task::supervised::enable(call, host, cents, launch, limits),
         Action::ApprovePlan | Action::Run { .. } | Action::Recover => {
             unreachable!("run handles the process environment")
         }
