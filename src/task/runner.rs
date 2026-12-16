@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::bundle::{Bundle, repo_root};
 use super::fingerprint::{fingerprint, git, head};
-use super::state::{Phase, SUPERVISED_SCHEMA, State, TaskStatus};
+use super::state::{ExecutionLimits, Phase, SUPERVISED_SCHEMA, State, TaskStatus};
 use super::{Call, Output, checkpoint, child, lifecycle, supervised, verify};
 use crate::Error;
 
@@ -19,10 +19,6 @@ pub use enrollment::approve;
 mod execution;
 #[path = "runner/checkpoint.rs"]
 mod recovery;
-
-const MAX_RESTARTS: u64 = 3;
-pub(super) const MAX_CALLS: u64 = 100;
-const TIMEOUT: u64 = 1200;
 
 fn registry(home: Option<String>) -> Result<PathBuf, Error> {
     let home = home.ok_or_else(|| Error::task_internal("missing home"))?;
@@ -148,6 +144,7 @@ enum Stage {
 #[derive(Serialize, Deserialize, Debug)]
 struct Record {
     approved: Contract,
+    limits: Option<ExecutionLimits>,
     renewal: Option<String>,
     recover: bool,
     host: String,
@@ -178,6 +175,7 @@ struct Record {
 }
 
 struct Job {
+    limits: ExecutionLimits,
     repo: PathBuf,
     bundle: Bundle,
     file: PathBuf,
@@ -241,10 +239,7 @@ impl Job {
         check_lease(&lease, root, &dir)?;
         let bundle = Bundle::at(dir);
         let state = active(&bundle)?;
-        let terms = state
-            .execution
-            .as_ref()
-            .ok_or_else(|| Error::TaskUsage("missing execution terms".into()))?;
+        let terms = supervised::execution(&state)?;
         if let Some((opts, _)) = &start
             && (opts.host.as_ref().is_some_and(|v| v != &terms.host)
                 || opts.cents.is_some_and(|v| v != terms.budget)
@@ -266,6 +261,7 @@ impl Job {
             Record::new(approved, &state, path)?
         };
         let mut job = Self {
+            limits: terms.limits.unwrap_or_default(),
             repo,
             bundle,
             file,
@@ -388,10 +384,12 @@ impl Record {
         }
         if self.approved.plan != approved.plan {
             let mut old = state.clone();
-            old.execution
+            let old_terms = old
+                .execution
                 .as_mut()
-                .ok_or_else(|| Error::task_internal("missing execution terms"))?
-                .budget = self.budget;
+                .ok_or_else(|| Error::task_internal("missing execution terms"))?;
+            old_terms.budget = self.budget;
+            old_terms.limits = self.limits;
             let plan =
                 fs::read_to_string(bundle.dir().join("plan.md")).map_err(Error::task_internal)?;
             let revised = lifecycle::supervised_hash(bundle, &old, &plan)? != self.approved.plan;
@@ -406,6 +404,7 @@ impl Record {
             self.remaining += increase.saturating_sub(self.debt);
             self.debt = self.debt.saturating_sub(increase);
             self.budget = terms.budget;
+            self.limits = terms.limits;
             self.approved = approved;
             if revised {
                 self.task = None;
@@ -448,6 +447,7 @@ impl Record {
             host,
             binary,
             budget: terms.budget,
+            limits: terms.limits,
             remaining: terms.budget,
             debt: 0,
             head: base.clone(),

@@ -139,12 +139,12 @@ fn remaining_calls_are_checked_on_reapproval() {
     run.install();
     run.cmd().args(["approve", "plan"]).assert().success();
     run.cmd().arg("run").assert().success();
-    let plan: String = (1..=49)
+    let plan: String = (1..=249)
         .map(|i| format!("### Task {i}: New {i}\n"))
         .collect();
     fs::write(run.bundle.join("plan.md"), plan).unwrap();
     run.cmd().arg("run").assert().failure();
     let check = run.cmd().args(["approve", "plan"]).assert().failure();
-    assert!(String::from_utf8_lossy(&check.get_output().stderr).contains("97"));
+    assert!(String::from_utf8_lossy(&check.get_output().stderr).contains("497 remain"));
     assert_eq!(run.state()["phase"], "awaiting_plan_approval");
 }

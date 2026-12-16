@@ -17,6 +17,7 @@ use crate::task::shell;
 use crate::task::state::{TaskStatus, VerifyRecord};
 use crate::task::{Call, Output, warn};
 
+pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 3600;
 const TAIL_LINES: usize = 20;
 const TREE_CHANGED: &str = "the tree changed while verify ran; rerun verify";
 

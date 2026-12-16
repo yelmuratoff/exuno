@@ -43,6 +43,10 @@ In Claude Code type `/long-task` and say what you want done. In Codex, ask the a
 3. Starts `exuno task run` on a clean feature branch. The runner assigns a builder and a separate reviewer to each task, runs the agreed checks and commits each completed step.
 4. Checks the final branch review, verification results and commits, then follows the host-specific push instructions below.
 
+Put shared requirements in `spec.md` or before the first task in `plan.md`. Name any dependencies in the task that needs them. Each builder and reviewer gets the full spec, the plan introduction, the assigned task and the path to the full plan. Plain text after the last task heading belongs to that task.
+
+If a non-task heading appears at or above the preceding task's heading level, the runner sends the full plan to everyone. Final review and fixes from that review always use the full plan.
+
 How you give the second approval depends on the host:
 
 - **Claude Code.** The agent does not ask in the conversation. It runs `exuno task approve push`, and Claude Code asks you to allow that command. Allow it to let the push go. Deny it and the branch stays local. Claude Code asks about a command that matches an ask rule in every permission mode, `bypassPermissions` and `auto` included, and before any allow rule. In `dontAsk` mode it denies the command instead. A refusal leaves the branch local.
@@ -60,7 +64,33 @@ Start in a trusted repository with a clean feature branch and at least one commi
 
 Use the directory printed by `exuno task init` as `DIR`. On a clean feature branch run `exuno task supervise --bundle DIR --host claude --budget-cents 500` before submitting the plan. This selects schema 2 for this bundle. Older bundles retain their original workflow. Include the host, budget and recovery choice in the plan approval.
 
-After approval, `exuno task run --bundle DIR` starts a run with a total allowance of five US dollars. Each call reserves its share before launch. A missing cost report consumes that reservation. Codex requires `--host codex --budget-cents 0` and explicit permission to use a subscription without a dollar limit. Zero does not mean free. Each unfinished task needs at least two calls, plus one final review for the branch. A revised plan reopens completed tasks whose scope changed. Approval checks the remaining call allowance. Both hosts have a limit of 100 calls per bundle, three restarts after failed calls, five fixes per task and 20 minutes per child.
+After approval, `exuno task run --bundle DIR` starts a run with a total allowance of five US dollars. Each call reserves its share before launch. A missing cost report consumes that reservation. Codex requires `--host codex --budget-cents 0` and explicit permission to use a subscription without a dollar limit. Zero does not mean free. Each unfinished task needs at least two calls, plus one final review for the branch. A revised plan reopens completed tasks whose scope changed. Approval checks the remaining call allowance. Use `task supervise` to set limits for one bundle. Both hosts use the same defaults.
+
+| Option | Default | Scope |
+| --- | ---: | --- |
+| `--max-calls` | 500 | All agent calls in the bundle, including retries and fixes |
+| `--max-fixes` | 15 | Fixes per task, with a separate allowance for final review |
+| `--max-restarts` | 5 | Restarts per task, with a separate allowance for final review |
+| `--verify-timeout` | 3600 | Seconds per supervised verification |
+| `--agent-timeout` | 1200 | Seconds per agent call |
+
+To set defaults for new bundles, add `limits` under `tasks` in the project's `.ai/exuno.yaml`. For example, this project allows 300 calls and up to 30 minutes per agent call.
+
+```yaml
+tasks:
+  limits:
+    max_calls: 300
+    max_fixes: 15
+    max_restarts: 5
+    verify_timeout: 3600
+    agent_timeout: 1800
+```
+
+The first `task supervise` reads the project settings. Command flags override them. Exuno stores the resulting limits in the bundle and shows them at plan submission. Changing the project file later leaves those limits in place, including during automatic recovery.
+
+Use whole numbers. Set fixes or restarts to zero to disable them. Call limits and timeouts must be positive. For example, to cap a Codex bundle at 300 calls and allow 10 fixes per task, run `exuno task supervise --bundle DIR --host codex --budget-cents 0 --max-calls 300 --max-fixes 10`.
+
+While a supervised task awaits plan approval or is blocked during execution or final review, repeat `supervise` with the same host, budget, branch and recovery setting and the limits you want to change. Omitted limits keep their values. Check `exuno task resume-context --bundle DIR` and obtain fresh plan approval. Changing limits preserves spending and step counters. Existing bundles without stored limits use the defaults on their next run.
 
 Each task has a builder and a separate reviewer. The runner verifies the working tree and requires the reviewer to cite a changed path and a concrete observation. Inspect this evidence when assessing the review. In `finalizing` another reviewer checks the entire branch. The runner stops at `awaiting_push_approval` and never pushes. A change to the checked files invalidates approval. Inspect `journal.jsonl`, the attempt reports and `final-review.md` inside the bundle.
 

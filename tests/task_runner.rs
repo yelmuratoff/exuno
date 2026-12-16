@@ -20,6 +20,18 @@ impl Fixture {
         Self::configured("100", false)
     }
     fn configured(budget: &str, launch: bool) -> Self {
+        Self::with_plan(
+            budget,
+            launch,
+            "Shared rules\n### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n",
+        )
+    }
+
+    fn with_plan(budget: &str, launch: bool, plan: &str) -> Self {
+        Self::with_limits(budget, launch, plan, &[])
+    }
+
+    fn with_limits(budget: &str, launch: bool, plan: &str, limits: &[&str]) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
@@ -37,11 +49,7 @@ impl Fixture {
             .assert()
             .success();
         let bundle = PathBuf::from(String::from_utf8_lossy(&init.get_output().stdout).trim());
-        fs::write(
-            bundle.join("plan.md"),
-            "### Task 1: Add one\n### Task 2: Add two\n",
-        )
-        .unwrap();
+        fs::write(bundle.join("plan.md"), plan).unwrap();
         let fixture = Self { repo, home, bundle };
         fixture.stub(
             r#"case "$prompt" in
@@ -53,6 +61,7 @@ esac"#,
         );
         let mut setup = fixture.cmd();
         setup.args(["supervise", "--host", "claude", "--budget-cents", budget]);
+        setup.args(limits);
         if launch {
             setup.arg("--launch-agent");
         }
@@ -68,6 +77,7 @@ esac"#,
         fs::write(&agent,format!(r#"#!/bin/sh
 set -eu
 prompt=$(cat)
+printf '%s' "$prompt" > "$HOME/prompt-$$"
 result=done
 {body}
 if [ "$result" = APPROVED ]; then
@@ -102,6 +112,12 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"id-
     fn state(&self) -> Value {
         serde_json::from_slice(&fs::read(self.bundle.join("state.json")).unwrap()).unwrap()
     }
+
+    fn prompt(&self, session: &Value) -> String {
+        let pid = session.as_str().unwrap().strip_prefix("id-").unwrap();
+        fs::read_to_string(self.home.path().join(format!("prompt-{pid}"))).unwrap()
+    }
+
     fn job(&self) -> PathBuf {
         fs::read_dir(self.home.path().join(".exuno/task-runs"))
             .unwrap()
@@ -120,6 +136,17 @@ fn separate_builders_and_reviewers_finish_before_push() {
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["sessions"].as_array().unwrap().len(), 5);
     assert_eq!(job["remaining"], 95);
+    for session in job["sessions"].as_array().unwrap() {
+        let prompt = f.prompt(session);
+        assert!(prompt.contains("Shared rules"));
+        let first = prompt.contains("Scope: task 1 only");
+        let second = prompt.contains("Scope: task 2 only");
+        if first || second {
+            assert!(prompt.contains(&f.bundle.join("plan.md").display().to_string()));
+        }
+        assert_eq!(prompt.contains("First body"), !second);
+        assert_eq!(prompt.contains("Second body"), !first);
+    }
     assert_eq!(f.state()["phase"], "awaiting_push_approval");
     assert!(f.bundle.join("final-review.md").exists());
     f.repo.write("two.txt", "changed");
@@ -161,6 +188,20 @@ fn failed_worker_cannot_pass_unattributed_files_to_a_retry() {
 }
 
 #[test]
+fn shared_sections_after_tasks_reach_every_worker() {
+    let f = Fixture::with_plan(
+        "100",
+        false,
+        "### Task 1: Add one\n### Task 2: Add two\n## Shared checks\nRun both checks\n",
+    );
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    for session in job["sessions"].as_array().unwrap() {
+        assert!(f.prompt(session).contains("Run both checks"));
+    }
+}
+
+#[test]
 fn final_review_changes_are_verified_committed_and_reviewed_again() {
     let f = Fixture::new();
     f.stub(r#"case "$prompt" in
@@ -168,7 +209,7 @@ fn final_review_changes_are_verified_committed_and_reviewed_again() {
     *"Independent reviewer."*) result=APPROVED ;;
     *"Scope: task 1 only"*) echo one > one.txt ;;
     *"Scope: task 2 only"*) echo two > two.txt ;;
-    *"Feedback: CHANGES"*) echo fixed > fix.txt ;;
+    *"First body"*"Second body"*"Feedback: CHANGES"*) echo fixed > fix.txt ;;
     *) exit 20 ;;
     esac"#);
     f.run().assert().success();
@@ -196,8 +237,8 @@ fn reapproval_requires_explicit_run_and_keeps_spending_history() {
     );
     f.run().assert().success();
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
-    assert_eq!(job["calls"], 7);
-    assert_eq!(job["restarts"], 3);
+    assert_eq!(job["calls"], 9);
+    assert_eq!(job["restarts"], 0);
     assert_eq!(f.state()["phase"], "awaiting_push_approval");
 }
 
@@ -208,10 +249,95 @@ fn failures_exhaust_retries_without_approving_anything() {
     f.run().assert().failure();
     assert_eq!(f.state()["phase"], "blocked");
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
-    assert_eq!(job["calls"], 4);
+    assert_eq!(job["calls"], 6);
+    assert_eq!(job["restarts"], 5);
     assert!(job["remaining"].as_u64().unwrap() < 100);
     f.cmd().arg("recover").assert().success();
     assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn custom_call_limit_stops_fixes_before_the_next_dispatch() {
+    let f = Fixture::with_limits("100", false, "### Task 1: One\n", &["--max-calls", "3"]);
+    f.stub("result=done");
+    let result = f.run().assert().failure();
+    assert!(String::from_utf8_lossy(&result.get_output().stderr).contains("agent call limit"));
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 3);
+    assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn raising_a_blocked_limit_preserves_spending_and_other_limits() {
+    let f = Fixture::with_limits(
+        "100",
+        false,
+        "### Task 1: One\n",
+        &["--max-calls", "3", "--max-restarts", "0"],
+    );
+    f.stub("exit 1");
+    f.run().assert().failure();
+    let job = || serde_json::from_slice::<Value>(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job()["calls"], 1);
+    f.cmd()
+        .args([
+            "supervise",
+            "--host",
+            "claude",
+            "--budget-cents",
+            "100",
+            "--max-calls",
+            "4",
+        ])
+        .assert()
+        .success();
+    assert_eq!(f.state()["phase"], "awaiting_plan_approval");
+    assert_eq!(f.state()["execution"]["limits"]["max_restarts"], 0);
+    f.run().assert().failure();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.stub(
+        r#"case "$prompt" in
+    *"Independent reviewer."*) result=APPROVED ;;
+    *) echo one > one.txt ;;
+    esac"#,
+    );
+    f.run().assert().success();
+    assert_eq!(job()["calls"], 4);
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+}
+
+#[test]
+fn repeated_empty_builds_stop_after_fifteen_fixes() {
+    let f = Fixture::new();
+    f.stub("result=done");
+    f.run().assert().failure();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["fixes"], 15);
+    assert_eq!(job["calls"], 16);
+    assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn each_task_gets_its_own_restart_allowance() {
+    let f = Fixture::configured("10000", false);
+    f.stub(
+        r#"case "$prompt" in
+    *"Independent reviewer."*) result=APPROVED ;;
+    *"Scope: task 1 only"*) name=one ;;
+    *"Scope: task 2 only"*) name=two ;;
+    esac
+    if test "$result" != APPROVED; then
+        for i in 1 2 3; do
+            if test ! -f "$HOME/$name-$i"; then touch "$HOME/$name-$i"; exit 1; fi
+        done
+        echo "$name" > "$name.txt"
+    fi"#,
+    );
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 11);
+    assert_eq!(job["restarts"], 0);
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
 }
 
 #[test]

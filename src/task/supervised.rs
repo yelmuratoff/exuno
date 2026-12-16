@@ -3,17 +3,75 @@ use super::checkpoint::current_branch;
 use super::fingerprint::{NO_HEAD, git};
 use super::lifecycle::{journal, load_guarded, phase_output};
 use super::state::{
-    ExecutionTerms, Phase, Review, SUPERVISED_SCHEMA, State, TaskStatus, VerifyRecord,
+    ExecutionLimits, ExecutionTerms, Phase, Review, SUPERVISED_SCHEMA, State, TaskStatus,
+    VerifyRecord,
 };
 use super::verify::passing_verify;
 use super::{Call, Output};
 use crate::Error;
 use serde_json::json;
 
-pub fn enable(call: &mut Call, host: String, cents: u32, launch: bool) -> Result<Output, Error> {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LimitOverrides {
+    pub max_calls: Option<u64>,
+    pub max_fixes: Option<u64>,
+    pub max_restarts: Option<u64>,
+    pub verify_timeout: Option<u64>,
+    pub agent_timeout: Option<u64>,
+}
+
+impl LimitOverrides {
+    fn from_project(bundle: &Bundle) -> Result<Self, Error> {
+        let project = crate::project::Project::configured(repo_root(bundle.dir())?)?;
+        let Some(config) = project.config_text()? else {
+            return Ok(Self::default());
+        };
+        let read = |name: &str| {
+            let key = format!("tasks.limits.{name}");
+            crate::config::yaml_subset::found(&config, &key)
+                .map(|value| {
+                    value
+                        .parse()
+                        .map_err(|_| Error::Config(format!("{key} requires a nonnegative integer")))
+                })
+                .transpose()
+        };
+        Ok(Self {
+            max_calls: read("max_calls")?,
+            max_fixes: read("max_fixes")?,
+            max_restarts: read("max_restarts")?,
+            verify_timeout: read("verify_timeout")?,
+            agent_timeout: read("agent_timeout")?,
+        })
+    }
+
+    fn resolve(self, previous: ExecutionLimits) -> ExecutionLimits {
+        ExecutionLimits {
+            max_calls: self.max_calls.unwrap_or(previous.max_calls),
+            max_fixes: self.max_fixes.unwrap_or(previous.max_fixes),
+            max_restarts: self.max_restarts.unwrap_or(previous.max_restarts),
+            verify_timeout: self.verify_timeout.unwrap_or(previous.verify_timeout),
+            agent_timeout: self.agent_timeout.unwrap_or(previous.agent_timeout),
+        }
+    }
+}
+
+pub fn enable(
+    call: &mut Call,
+    host: String,
+    cents: u32,
+    launch: bool,
+    limits: LimitOverrides,
+) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
     let mut state = load_guarded(&bundle)?.into_ready()?;
+    let previous_limits = match &state.execution {
+        Some(terms) => terms.limits.unwrap_or_default(),
+        None => LimitOverrides::from_project(&bundle)?.resolve(ExecutionLimits::default()),
+    };
+    let limits = limits.resolve(previous_limits);
     let terms = ExecutionTerms {
+        limits: Some(limits),
         host,
         budget: cents,
         launch,
@@ -21,24 +79,26 @@ pub fn enable(call: &mut Call, host: String, cents: u32, launch: bool) -> Result
     };
     validate_terms(&terms)?;
     let from = state.phase;
+    let blocked_run = from == Phase::Blocked
+        && state.plan_hash.is_some()
+        && matches!(
+            state.blocked_from,
+            Some(Phase::Executing | Phase::Finalizing)
+        );
     let to = match from {
         Phase::Planning => Phase::Planning,
-        Phase::Blocked
-            if state.supervised()
-                && state.plan_hash.is_some()
-                && matches!(
-                    state.blocked_from,
-                    Some(Phase::Executing | Phase::Finalizing)
-                ) =>
+        Phase::AwaitingPlanApproval | Phase::Blocked
+            if state.supervised() && (from == Phase::AwaitingPlanApproval || blocked_run) =>
         {
             let previous = execution(&state)?;
             if terms.host != previous.host
                 || terms.launch != previous.launch
                 || terms.branch != previous.branch
-                || terms.budget <= previous.budget
+                || terms.budget < previous.budget
+                || (terms.budget == previous.budget && limits == previous_limits)
             {
                 return Err(Error::TaskIllegalTransition(
-                    "a blocked task can only increase its total budget with the same host, launch setting and branch".into(),
+                    "use a higher budget or changed limits with the same host, launch setting and branch".into(),
                 ));
             }
             state.blocked_from = None;
@@ -48,7 +108,8 @@ pub fn enable(call: &mut Call, host: String, cents: u32, launch: bool) -> Result
         }
         _ => {
             return Err(Error::TaskIllegalTransition(
-                "supervise requires planning or a blocked supervised run".into(),
+                "supervise requires planning, pending plan approval or a blocked supervised run"
+                    .into(),
             ));
         }
     };
@@ -67,6 +128,12 @@ pub fn enable(call: &mut Call, host: String, cents: u32, launch: bool) -> Result
 }
 
 fn validate_terms(terms: &ExecutionTerms) -> Result<(), Error> {
+    let limits = terms.limits.unwrap_or_default();
+    if limits.max_calls == 0 || limits.agent_timeout == 0 || limits.verify_timeout == 0 {
+        return Err(Error::TaskUsage(
+            "--max-calls, --agent-timeout and --verify-timeout must be positive".into(),
+        ));
+    }
     if !matches!(
         (terms.host.as_str(), terms.budget),
         ("claude", 1..) | ("codex", 0)

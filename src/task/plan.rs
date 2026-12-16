@@ -28,7 +28,28 @@ pub(super) struct Section<'a> {
 }
 
 pub(super) fn sections(plan_md: &str) -> Result<Vec<Section<'_>>, Error> {
+    Ok(parse_plan(plan_md)?.sections)
+}
+
+struct Plan<'a> {
+    sections: Vec<Section<'a>>,
+    has_shared_headings: bool,
+}
+
+pub(super) fn task_excerpt<'a>(plan_md: &'a str, id: &str) -> Result<Option<Section<'a>>, Error> {
+    let plan = parse_plan(plan_md)?;
+    let section = plan
+        .sections
+        .into_iter()
+        .find(|section| section.id == id)
+        .ok_or_else(|| Error::task_internal("assigned task missing from plan.md"))?;
+    Ok((!plan.has_shared_headings).then_some(section))
+}
+
+fn parse_plan(plan_md: &str) -> Result<Plan<'_>, Error> {
     let mut headings = Vec::new();
+    let mut task_level = 0;
+    let mut has_shared_headings = false;
     let mut in_fence = false;
     let mut fence_line = 0;
     let mut offset = 0;
@@ -44,17 +65,17 @@ pub(super) fn sections(plan_md: &str) -> Result<Vec<Section<'_>>, Error> {
         if in_fence {
             continue;
         }
-        let Some(rest) = heading_rest(line) else {
-            continue;
-        };
-        let Some(id) = task_id(rest) else {
-            continue;
-        };
-        if !id.bytes().any(|b| b.is_ascii_digit()) {
+        let heading = line.trim_start();
+        let body = heading.trim_start_matches('#');
+        let level = heading.len() - body.len();
+        if level == 0 {
             continue;
         }
-        let title = rest[id.len()..].trim_start();
-        let title = title.strip_prefix(':').unwrap_or(title).trim();
+        let Some((id, title)) = task_heading(line) else {
+            has_shared_headings |= level <= task_level && body.starts_with(is_blank);
+            continue;
+        };
+        task_level = level;
         headings.push((id, title, start));
     }
     if in_fence {
@@ -63,7 +84,7 @@ pub(super) fn sections(plan_md: &str) -> Result<Vec<Section<'_>>, Error> {
         )));
     }
     let preamble = &plan_md[..headings.first().map_or(plan_md.len(), |h| h.2)];
-    Ok(headings
+    let sections = headings
         .iter()
         .enumerate()
         .map(|(i, &(id, title, start))| {
@@ -75,14 +96,18 @@ pub(super) fn sections(plan_md: &str) -> Result<Vec<Section<'_>>, Error> {
                 text: plan_md[start..end].trim_end(),
             }
         })
-        .collect())
+        .collect();
+    Ok(Plan {
+        sections,
+        has_shared_headings,
+    })
 }
 
 fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-fn heading_rest(line: &str) -> Option<&str> {
+fn task_heading(line: &str) -> Option<(&str, &str)> {
     let after_hashes = line.trim_start_matches('#');
     if after_hashes.len() == line.len() {
         return None;
@@ -93,7 +118,12 @@ fn heading_rest(line: &str) -> Option<&str> {
     }
     let after_word = after_gap.strip_prefix("Task")?;
     let rest = after_word.trim_start_matches(is_blank);
-    (rest.len() != after_word.len()).then_some(rest)
+    if rest.len() == after_word.len() {
+        return None;
+    }
+    let id = task_id(rest).filter(|id| id.bytes().any(|b| b.is_ascii_digit()))?;
+    let title = rest[id.len()..].trim_start();
+    Some((id, title.strip_prefix(':').unwrap_or(title).trim()))
 }
 
 fn task_id(rest: &str) -> Option<&str> {
@@ -146,6 +176,20 @@ pub fn plan_hash(path: &Path) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_excerpt_keeps_nested_headings_and_ignores_fenced_examples() {
+        let plan = "## Task 1\n### Checks\n```\n## Example\n```\n## Task 2\nOther work";
+        let excerpt = task_excerpt(plan, "1").unwrap().unwrap();
+        assert_eq!(excerpt.text, "## Task 1\n### Checks\n```\n## Example\n```");
+        assert!(task_excerpt(plan, "3").is_err());
+    }
+
+    #[test]
+    fn peer_heading_between_tasks_requires_the_full_plan() {
+        let plan = "## Task 1\n## Shared rules\n## Task 2";
+        assert!(task_excerpt(plan, "2").unwrap().is_none());
+    }
 
     #[test]
     fn parse_tasks_ignores_fenced_headings_and_ids_without_digit() {

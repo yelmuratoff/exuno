@@ -89,12 +89,35 @@ pub struct Review {
     pub branch: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct ExecutionLimits {
+    pub max_calls: u64,
+    pub max_fixes: u64,
+    pub max_restarts: u64,
+    pub verify_timeout: u64,
+    pub agent_timeout: u64,
+}
+
+impl Default for ExecutionLimits {
+    fn default() -> Self {
+        Self {
+            max_calls: 500,
+            max_fixes: 15,
+            max_restarts: 5,
+            verify_timeout: super::verify::DEFAULT_TIMEOUT_SECS,
+            agent_timeout: 1200,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ExecutionTerms {
     pub host: String,
     pub budget: u32,
     pub launch: bool,
     pub branch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ExecutionLimits>,
 }
 
 impl ExecutionTerms {
@@ -105,9 +128,16 @@ impl ExecutionTerms {
             format!("{} cents total", self.budget)
         };
         let recovery = if self.launch { "enabled" } else { "disabled" };
+        let limits = self.limits.unwrap_or_default();
         format!(
-            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}",
-            self.host, self.branch
+            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}. {} calls total, {} fixes and {} restarts per step, verification {}s, agent {}s",
+            self.host,
+            self.branch,
+            limits.max_calls,
+            limits.max_fixes,
+            limits.max_restarts,
+            limits.verify_timeout,
+            limits.agent_timeout
         )
     }
 }
