@@ -306,6 +306,42 @@ fn note(path: PathBuf, rel: String) -> Note {
     }
 }
 
+const PROJECT_INDEX_HEADER: &str = "<!-- exuno sync builds this file from each note's frontmatter. Edit the notes, not this file. -->\n";
+
+/// The project store's index as `sync` writes it: one line per note, in the
+/// byte order `notes` returns them.
+fn project_index(notes: &[Note]) -> String {
+    let mut text = PROJECT_INDEX_HEADER.to_string();
+    for note in notes {
+        text.push_str(&index_line(note));
+        text.push('\n');
+    }
+    text
+}
+
+/// The project store's index for the notes now in `dir`.
+pub fn project_index_of(dir: &Path, index: &str) -> String {
+    let store = Store {
+        dir: dir.to_path_buf(),
+        project: String::new(),
+    };
+    project_index(&notes(&store, index))
+}
+
+/// An index line for `note` from its frontmatter: its name, else its file
+/// stem, then its description when it has one.
+fn index_line(note: &Note) -> String {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = match one_line(&note.name) {
+        name if name.is_empty() => note.rel.trim_end_matches(".md").to_string(),
+        name => name,
+    };
+    match one_line(&note.description) {
+        description if description.is_empty() => format!("- [{title}]({})", note.rel),
+        description => format!("- [{title}]({}) — {description}", note.rel),
+    }
+}
+
 /// What a `check` run holds the same for every store.
 pub struct Context<'a> {
     /// Today and the `--stale-days` limit, both in days.
@@ -324,7 +360,15 @@ pub fn findings(
     let stale = context.stale;
     let mut found = Vec::new();
     let index_path = store.dir.join(&spec.index);
-    let index = (!spec.index.is_empty())
+    if spec.project_store
+        && std::fs::read(&index_path).ok() != Some(project_index(notes).into_bytes())
+    {
+        found.push((
+            index_path.clone(),
+            "is out of date; run exuno sync to rebuild it".to_string(),
+        ));
+    }
+    let index = (!spec.index.is_empty() && !spec.project_store)
         .then(|| std::fs::read(&index_path).ok())
         .flatten();
     let listed = index.as_ref().map(|bytes| {

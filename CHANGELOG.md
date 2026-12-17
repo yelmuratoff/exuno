@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Breaking
+
+- **Project memory index**. `exuno sync` now builds `.ai/memory/MEMORY.md` from each note's `name` and `description`, sorted by file path, and replaces lines written by hand. Notes added on parallel branches now merge cleanly through GitHub's merge button, which ignores `merge=union`. After a conflict in the index, run `exuno sync`. See [project memory](https://github.com/yelmuratoff/exuno/blob/main/docs/guide/configuration.md#project-memory).
+- **`exuno memory adopt`** copies notes without touching the index; run `exuno sync` afterwards.
+
+### Changed
+
+- **`exuno check` and `exuno memory check`** report a project memory index that no longer matches the notes, and `sync --if-stale` runs when a note changes.
+
 ## 0.55.0
 
 ### Added

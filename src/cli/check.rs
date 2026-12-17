@@ -190,6 +190,18 @@ pub fn check(root: &str, env: &Env) -> Result<Report, Error> {
         }
     }
 
+    if let Some(settings) = &run.memory
+        && let Ok(dir) = settings.store_dir(&session.paths)
+    {
+        let rel = settings.index_path();
+        let expected = crate::cli::memory::project_index_of(Path::new(&dir), &settings.index);
+        match std::fs::read(Path::new(root).join(&rel)) {
+            Ok(bytes) if bytes == expected.as_bytes() => {}
+            Ok(_) => differences.push(format!("Files {rel} differ")),
+            Err(_) => differences.push(format!("Missing: {rel}")),
+        }
+    }
+
     if differences.is_empty() && stops.is_empty() {
         report.out("✓ Exuno configurations are safe and synced.");
         return Ok(report);
