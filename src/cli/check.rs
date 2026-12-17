@@ -191,11 +191,12 @@ pub fn check(root: &str, env: &Env) -> Result<Report, Error> {
     }
 
     if let Some(settings) = &run.memory
-        && let Ok(dir) = settings.store_dir(&session.paths)
+        && let Ok(index) = settings.index_output(&session.paths)
     {
         let rel = settings.index_path();
+        let dir = paths::parent(&index);
         let expected = crate::cli::memory::project_index_of(Path::new(&dir), &settings.index);
-        match std::fs::read(Path::new(root).join(&rel)) {
+        match std::fs::read(&index) {
             Ok(bytes) if bytes == expected.as_bytes() => {}
             Ok(_) => differences.push(format!("Files {rel} differ")),
             Err(_) => differences.push(format!("Missing: {rel}")),

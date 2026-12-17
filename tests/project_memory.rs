@@ -256,6 +256,59 @@ fn if_stale_rebuilds_the_index_after_a_note_changes() {
 }
 
 #[test]
+fn if_stale_rebuilds_an_index_whose_store_was_removed() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    std::fs::remove_dir_all(project.join(".ai/memory")).unwrap();
+
+    project
+        .exuno()
+        .args(["sync", "--if-stale"])
+        .assert()
+        .success();
+    assert_eq!(project.read(INDEX), built_index(&[]));
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn sync_writes_a_symlinked_index_through_the_link() {
+    let project = memory_project(&["claude"]);
+    project.write("docs/MEMORY.md", "old\n");
+    std::fs::create_dir_all(project.join(".ai/memory")).unwrap();
+    let _ = std::fs::remove_file(project.join(INDEX));
+    std::os::unix::fs::symlink("../../docs/MEMORY.md", project.join(INDEX)).unwrap();
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+
+    project.exuno().arg("sync").assert().success();
+    assert!(project.join(INDEX).is_symlink());
+    assert_eq!(
+        project.read("docs/MEMORY.md"),
+        built_index(&["- [n](plan.md) — the plan"])
+    );
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn check_reports_the_refusal_sync_hits_for_an_index_linked_out_of_the_project() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    let away = tempfile::tempdir().unwrap();
+    let outside = away.path().join("MEMORY.md");
+    std::fs::write(&outside, project.read(INDEX)).unwrap();
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink(&outside, project.join(INDEX)).unwrap();
+
+    let synced = project.exuno().arg("sync").assert().failure();
+    let said = String::from_utf8(synced.get_output().stderr.clone()).unwrap();
+    assert!(said.contains(".ai/memory/MEMORY.md"), "{said}");
+    let report = stdout(project.exuno().arg("check").assert().code(1));
+    assert!(report.contains(".ai/memory/MEMORY.md"), "{report}");
+    assert!(!report.contains("safe and synced"), "{report}");
+}
+
+#[test]
 fn check_reports_an_index_sync_has_not_rebuilt() {
     let project = memory_project(&["claude"]);
     project.exuno().arg("sync").assert().success();

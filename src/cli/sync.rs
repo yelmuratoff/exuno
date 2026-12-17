@@ -385,6 +385,11 @@ fn is_stale(root: &str, run: &Run, tools_dir: &str) -> bool {
     if let Some(config) = run.config_path.as_ref().filter(|p| Path::new(p).is_file()) {
         roots.push(config.clone());
     }
+    if let Some(memory) = &run.memory
+        && !Path::new(root).join(memory.index_path()).is_file()
+    {
+        return true;
+    }
     let sources = &run.sources;
     let memory_dir = run.memory.as_ref().map_or("", |memory| memory.dir.as_str());
     for rel in [
@@ -710,6 +715,11 @@ fn start_transaction(
         }
     }
     if let Some(index) = memory_index(s, run)? {
+        if Path::new(&index).is_symlink()
+            && let Ok(target) = std::fs::canonicalize(&index)
+        {
+            targets.push(crate::paths::from_disk(&target));
+        }
         targets.push(index);
     }
     targets.push(format!("{root}/{}", manifest::REL));
@@ -762,24 +772,13 @@ fn memory_index(s: &mut Session, run: &Run) -> Result<Option<String>, Stop> {
     let Some(settings) = &run.memory else {
         return Ok(None);
     };
-    let dir = match settings.store_dir(&s.paths) {
-        Ok(dir) => dir,
+    match settings.index_output(&s.paths) {
+        Ok(index) => Ok(Some(index)),
         Err(message) => {
             s.log.error(&message);
-            return Err(Stop(1));
+            Err(Stop(1))
         }
-    };
-    let index = format!("{dir}/{}", settings.index);
-    if let Some(reason) = s.paths.unsafe_output(&index, true) {
-        let refusal = Error::UnsafeOutput {
-            action: "write",
-            path: settings.index_path(),
-            reason,
-        };
-        s.log.error(&refusal.to_string());
-        return Err(Stop(1));
     }
-    Ok(Some(index))
 }
 
 /// Writes the project memory index from the notes in its store, when it differs.
@@ -807,7 +806,8 @@ fn rebuild_memory_index(s: &mut Session, run: &Run) -> Result<(), Stop> {
     s.log.info(&format!("Rebuilding {shown}"));
     std::fs::create_dir_all(&dir).map_err(|e| io(s, Error::io(&dir, e)))?;
     let written = if current.is_some() {
-        crate::engine::staging::write_beside(&index, text.as_bytes())
+        let target = std::fs::canonicalize(&index).unwrap_or(index);
+        crate::engine::staging::write_beside(&target, text.as_bytes())
     } else {
         crate::engine::staging::create_beside(&index, text.as_bytes())
     };
