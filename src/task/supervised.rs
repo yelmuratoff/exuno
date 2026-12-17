@@ -3,8 +3,8 @@ use super::checkpoint::current_branch;
 use super::fingerprint::{NO_HEAD, git};
 use super::lifecycle::{journal, load_guarded, phase_output};
 use super::state::{
-    ExecutionLimits, ExecutionTerms, Phase, Review, SUPERVISED_SCHEMA, State, TaskStatus,
-    VerifyRecord,
+    ExecutionLimits, ExecutionModels, ExecutionTerms, Phase, Review, Role, SUPERVISED_SCHEMA,
+    State, TaskStatus, VerifyRecord,
 };
 use super::verify::passing_verify;
 use super::{Call, Output};
@@ -21,14 +21,10 @@ pub struct LimitOverrides {
 }
 
 impl LimitOverrides {
-    fn from_project(bundle: &Bundle) -> Result<Self, Error> {
-        let project = crate::project::Project::configured(repo_root(bundle.dir())?)?;
-        let Some(config) = project.config_text()? else {
-            return Ok(Self::default());
-        };
+    fn from_config(config: &str) -> Result<Self, Error> {
         let read = |name: &str| {
             let key = format!("tasks.limits.{name}");
-            crate::config::yaml_subset::found(&config, &key)
+            crate::config::yaml_subset::found(config, &key)
                 .map(|value| {
                     value
                         .parse()
@@ -56,22 +52,77 @@ impl LimitOverrides {
     }
 }
 
-pub fn enable(
-    call: &mut Call,
-    host: String,
-    cents: u32,
-    launch: bool,
-    limits: LimitOverrides,
-) -> Result<Output, Error> {
+const MODEL_NAME_MAX: usize = 128;
+
+fn model_name_rule() -> String {
+    format!(
+        "a model name that starts with a letter or digit and holds only letters, digits and . _ - : / [ ], up to {MODEL_NAME_MAX} characters"
+    )
+}
+
+fn model_name(name: &str) -> bool {
+    name.len() <= MODEL_NAME_MAX
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-:/[]".contains(&c))
+}
+
+fn models_from_config(config: &str) -> Result<ExecutionModels, Error> {
+    let mut models = ExecutionModels::default();
+    for role in Role::ALL {
+        let key = format!("tasks.models.{}", role.key());
+        let model = crate::config::yaml_subset::found(config, &key);
+        if model.as_deref().is_some_and(|name| !model_name(name)) {
+            return Err(Error::Config(format!(
+                "{key} requires {}",
+                model_name_rule()
+            )));
+        }
+        models.set(role, model);
+    }
+    Ok(models)
+}
+
+pub struct Settings {
+    pub host: String,
+    pub cents: u32,
+    pub launch: bool,
+    pub limits: LimitOverrides,
+    /// The models to change; see `ExecutionModels::over`.
+    pub models: ExecutionModels,
+}
+
+pub fn enable(call: &mut Call, settings: Settings) -> Result<Output, Error> {
+    let Settings {
+        host,
+        cents,
+        launch,
+        limits,
+        models,
+    } = settings;
     let bundle = Bundle::resolve(call)?;
     let mut state = load_guarded(&bundle)?.into_ready()?;
-    let previous_limits = match &state.execution {
-        Some(terms) => terms.limits.unwrap_or_default(),
-        None => LimitOverrides::from_project(&bundle)?.resolve(ExecutionLimits::default()),
+    let (previous_limits, previous_models) = match &state.execution {
+        Some(terms) => (
+            terms.limits.unwrap_or_default(),
+            terms.models.clone().unwrap_or_default(),
+        ),
+        None => {
+            let project = crate::project::Project::configured(repo_root(bundle.dir())?)?;
+            let config = project.config_text()?.unwrap_or_default();
+            (
+                LimitOverrides::from_config(&config)?.resolve(ExecutionLimits::default()),
+                models_from_config(&config)?
+                    .over(ExecutionModels::default())
+                    .unwrap_or_default(),
+            )
+        }
     };
     let limits = limits.resolve(previous_limits);
     let terms = ExecutionTerms {
         limits: Some(limits),
+        models: models.over(previous_models),
         host,
         budget: cents,
         launch,
@@ -95,10 +146,12 @@ pub fn enable(
                 || terms.launch != previous.launch
                 || terms.branch != previous.branch
                 || terms.budget < previous.budget
-                || (terms.budget == previous.budget && limits == previous_limits)
+                || (terms.budget == previous.budget
+                    && limits == previous_limits
+                    && terms.models == previous.models)
             {
                 return Err(Error::TaskIllegalTransition(
-                    "use a higher budget or changed limits with the same host, launch setting and branch".into(),
+                    "use a higher budget, changed limits or changed models with the same host, launch setting and branch".into(),
                 ));
             }
             state.blocked_from = None;
@@ -142,6 +195,17 @@ fn validate_terms(terms: &ExecutionTerms) -> Result<(), Error> {
     }
     if terms.launch && !cfg!(target_os = "macos") {
         return Err(Error::TaskUsage("--launch-agent requires macOS".into()));
+    }
+    let models = terms.models.clone().unwrap_or_default();
+    if let Some(role) = Role::ALL
+        .into_iter()
+        .find(|role| models.model(*role).is_some_and(|name| !model_name(name)))
+    {
+        return Err(Error::TaskUsage(format!(
+            "{} requires {}",
+            role.flag(),
+            model_name_rule()
+        )));
     }
     Ok(())
 }
@@ -300,4 +364,24 @@ pub fn finalize(call: &mut Call) -> Result<Output, Error> {
         journal("finalize", Phase::Finalizing, to, None, json!({})),
     )?;
     Ok(phase_output("finalize", to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_role_set_to_default_stays_on_the_host_default() {
+        let config = "tasks:\n  models:\n    builder: default\n    reviewer: haiku\n";
+        let models = models_from_config(config)
+            .unwrap()
+            .over(ExecutionModels::default());
+        assert_eq!(
+            models,
+            Some(ExecutionModels {
+                reviewer: Some("haiku".to_owned()),
+                ..ExecutionModels::default()
+            })
+        );
+    }
 }

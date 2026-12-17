@@ -289,12 +289,18 @@ impl Job {
             self.data.calls = calls + 1;
             self.data.pending = true;
             self.save()?;
+            let role = match (review, state.phase) {
+                (false, _) => Role::Builder,
+                (true, Phase::Finalizing) => Role::FinalReview,
+                (true, _) => Role::Reviewer,
+            };
             let reply = child::run(child::Request {
                 cwd: &self.repo,
                 pid_path: &self.file.with_extension("pid"),
                 binary: &self.data.binary,
                 host: &self.data.host,
                 review,
+                model: self.models.model(role),
                 prompt,
                 cents: cap,
                 timeout: self.limits.agent_timeout,

@@ -9,7 +9,7 @@ Exuno reads two kinds of config. The project config, `.ai/exuno.yaml`, says whic
 Every key is optional. The ones you are most likely to touch:
 
 ```yaml
-exuno_version: "0.55.0"   # the pinned engine version, written by init
+exuno_version: "0.56.0"   # the pinned engine version, written by init
 outputs: committed        # or local: are generated files committed?
 
 tools:
@@ -30,7 +30,7 @@ tools:
 | `skills.hide` | Personal skills this project replaces | [Skills](skills.md#hiding-a-personal-skill) |
 | `base_skills` | `false` drops both built-in skills. To skip only the built-in `memory-review`, set `enabled: false` under `memory` instead | [Skills](skills.md#the-built-in-exuno-skill) |
 | `memory` | A committed store for the notes agents keep between sessions | [Project memory](#project-memory) below |
-| `tasks` | `enabled: true` ships the long-task skill, command and hooks to Claude Code and Codex. `limits` sets project defaults for supervised tasks | [Long tasks](tasks.md#supervised-execution) |
+| `tasks` | `enabled: true` ships the long-task skill, command and hooks to Claude Code and Codex. `limits` sets project defaults for supervised tasks, and `models` sets the model for each role | [Long tasks](tasks.md#supervised-execution) |
 | `backup.retention` | `bounded` (default) or `preserve` | [Backups](backups-and-rollback.md#how-long-backups-are-kept) |
 | `post_sync.skip` | Turn off a tool's `post_sync` command | [`post_sync`](#post_sync) below |
 | `gitignore.update` | `false` stops Exuno from editing `.gitignore` and `.gitattributes` | [Team setup](team-and-automation.md#committed-or-local-outputs) |

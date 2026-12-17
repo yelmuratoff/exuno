@@ -4,12 +4,18 @@
 
 ### Breaking
 
-- **Project memory index**. `exuno sync` now writes `.ai/memory/MEMORY.md` from each note's `name` and `description` and replaces lines written by hand, so notes added on parallel branches rarely conflict there. See [project memory](https://github.com/yelmuratoff/exuno/blob/0.56.0/docs/guide/configuration.md#project-memory).
+- **Project memory index**. `exuno sync` now writes `.ai/memory/MEMORY.md` from each note's `name` and `description` and replaces lines written by hand, so notes added on parallel branches rarely conflict there. See [project memory](https://github.com/yelmuratoff/exuno/blob/0.57.0/docs/guide/configuration.md#project-memory).
 - **`exuno memory adopt`** leaves the index to `exuno sync`.
 
 ### Changed
 
 - **`exuno check` and `exuno memory check`** report an index that does not match the notes, and `sync --if-stale` runs when a note changes.
+
+## 0.56.0
+
+### Added
+
+- **Models per task role**. Supervised runs sent every builder and reviewer call to the host's default model. `exuno task supervise` now takes `--builder-model`, `--reviewer-model` and `--final-review-model`, and `tasks.models` in `.ai/exuno.yaml` sets project defaults. The runner passes the name to `claude --model` or `codex exec --model`. A role without a model stays on the host default, so existing bundles and approvals are unchanged. The plan summary shows the models, and changing one needs a fresh plan approval. In a repeated `supervise` an omitted role keeps its model, and the value `default` returns it to the host default. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/0.56.0/docs/guide/tasks.md#supervised-execution).
 
 ## 0.55.0
 

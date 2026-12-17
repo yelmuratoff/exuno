@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::bundle::{Bundle, repo_root};
 use super::fingerprint::{fingerprint, git, head};
-use super::state::{ExecutionLimits, Phase, SUPERVISED_SCHEMA, State, TaskStatus};
+use super::state::{
+    ExecutionLimits, ExecutionModels, Phase, Role, SUPERVISED_SCHEMA, State, TaskStatus,
+};
 use super::{Call, Output, checkpoint, child, lifecycle, supervised, verify};
 use crate::Error;
 
@@ -145,6 +147,8 @@ enum Stage {
 struct Record {
     approved: Contract,
     limits: Option<ExecutionLimits>,
+    #[serde(default)]
+    models: Option<ExecutionModels>,
     renewal: Option<String>,
     recover: bool,
     host: String,
@@ -176,6 +180,7 @@ struct Record {
 
 struct Job {
     limits: ExecutionLimits,
+    models: ExecutionModels,
     repo: PathBuf,
     bundle: Bundle,
     file: PathBuf,
@@ -262,6 +267,7 @@ impl Job {
         };
         let mut job = Self {
             limits: terms.limits.unwrap_or_default(),
+            models: terms.models.clone().unwrap_or_default(),
             repo,
             bundle,
             file,
@@ -390,6 +396,7 @@ impl Record {
                 .ok_or_else(|| Error::task_internal("missing execution terms"))?;
             old_terms.budget = self.budget;
             old_terms.limits = self.limits;
+            old_terms.models = self.models.clone();
             let plan =
                 fs::read_to_string(bundle.dir().join("plan.md")).map_err(Error::task_internal)?;
             let revised = lifecycle::supervised_hash(bundle, &old, &plan)? != self.approved.plan;
@@ -405,6 +412,7 @@ impl Record {
             self.debt = self.debt.saturating_sub(increase);
             self.budget = terms.budget;
             self.limits = terms.limits;
+            self.models = terms.models.clone();
             self.approved = approved;
             if revised {
                 self.task = None;
@@ -448,6 +456,7 @@ impl Record {
             binary,
             budget: terms.budget,
             limits: terms.limits,
+            models: terms.models.clone(),
             remaining: terms.budget,
             debt: 0,
             head: base.clone(),
