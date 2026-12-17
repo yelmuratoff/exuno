@@ -214,6 +214,18 @@ pub fn unreadable_dirs_are_possible() -> bool {
     String::from_utf8_lossy(&output.stdout).trim() != "0"
 }
 
+/// Sets a file's mtime, the way `touch -t` pins it in the bats suite.
+pub fn set_mtime(path: &Path, time: std::time::SystemTime) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(time);
+    file.set_times(times).unwrap();
+}
+
+/// 2030-12-31, well after anything a test writes "now".
+pub fn future_mtime() -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_924_991_999)
+}
+
 #[cfg(unix)]
 pub fn chmod(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
