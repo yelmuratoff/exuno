@@ -783,6 +783,12 @@ fn memory_index(s: &mut Session, run: &Run) -> Result<Option<String>, Stop> {
 
 /// Writes the project memory index from the notes in its store, when it differs.
 fn rebuild_memory_index(s: &mut Session, run: &Run) -> Result<(), Stop> {
+    if s.dry_run
+        && let Some(settings) = &run.memory
+        && settings.index_output(&s.paths).is_err()
+    {
+        return Ok(());
+    }
     let (Some(settings), Some(index)) = (&run.memory, memory_index(s, run)?) else {
         return Ok(());
     };

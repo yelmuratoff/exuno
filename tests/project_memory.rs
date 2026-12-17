@@ -291,6 +291,34 @@ fn sync_writes_a_symlinked_index_through_the_link() {
 // A file symlink needs std::os::unix.
 #[cfg(unix)]
 #[test]
+fn sync_refuses_an_index_linked_into_the_sources_before_writing_and_check_says_so() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(".ai/elsewhere/MEMORY.md", &project.read(INDEX));
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink("../elsewhere/MEMORY.md", project.join(INDEX)).unwrap();
+    project.write(".ai/src/rules/late.md", "# Late\n");
+
+    let synced = project.exuno().arg("sync").assert().code(1);
+    let said = String::from_utf8(synced.get_output().stderr.clone()).unwrap();
+    assert!(said.contains(".ai/memory/MEMORY.md"), "{said}");
+    assert!(said.contains("inside .ai/"), "{said}");
+    assert!(!project.exists(".claude/rules/late.md"));
+
+    project
+        .exuno()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("A real sync would stop"));
+    let report = stdout(project.exuno().arg("check").assert().code(1));
+    assert!(report.contains("A real sync would stop"), "{report}");
+    assert!(report.contains(".ai/memory/MEMORY.md"), "{report}");
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
 fn check_reports_the_refusal_sync_hits_for_an_index_linked_out_of_the_project() {
     let project = memory_project(&["claude"]);
     project.exuno().arg("sync").assert().success();
@@ -349,6 +377,43 @@ fn gitignore_update_false_leaves_gitattributes_alone() {
     project.write(".ai/exuno.yaml", &config);
     project.exuno().arg("sync").assert().success();
     assert!(!project.exists(".gitattributes"));
+}
+
+#[test]
+fn rollback_takes_back_the_rebuilt_index() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(INDEX, "- [plan](plan.md) — written by hand\n");
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read(INDEX), built_index(&[]));
+
+    project
+        .exuno()
+        .args(["rollback", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(project.read(INDEX), "- [plan](plan.md) — written by hand\n");
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn rollback_takes_back_a_linked_index_and_its_target() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write("docs/MEMORY.md", "kept by hand\n");
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink("../../docs/MEMORY.md", project.join(INDEX)).unwrap();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read("docs/MEMORY.md"), built_index(&[]));
+
+    project
+        .exuno()
+        .args(["rollback", "--yes"])
+        .assert()
+        .success();
+    assert!(project.join(INDEX).is_symlink());
+    assert_eq!(project.read("docs/MEMORY.md"), "kept by hand\n");
 }
 
 #[test]

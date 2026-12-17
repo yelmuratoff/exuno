@@ -353,6 +353,11 @@ pub(crate) fn hazards(
             .or_default()
             .push(".gitignore".to_string());
     }
+    if let Some(settings) = &run.memory
+        && let Err(refusal) = settings.index_output(&rendered.paths)
+    {
+        found.refusals.push(refusal);
+    }
     for rel in recorded.iter().flatten() {
         let abs = format!("{root}/{rel}");
         if rendered.ws.is_file(&abs) || !Path::new(&abs).is_file() || skipped_by_sync(&abs) {
