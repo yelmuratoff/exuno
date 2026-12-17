@@ -110,6 +110,88 @@ impl Default for ExecutionLimits {
     }
 }
 
+/// The model each role's agent call names; a role left unset runs on the host's default model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct ExecutionModels {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_review: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Builder,
+    Reviewer,
+    FinalReview,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Builder, Role::Reviewer, Role::FinalReview];
+
+    /// The key under `tasks.models` in the project config.
+    pub fn key(self) -> &'static str {
+        match self {
+            Role::Builder => "builder",
+            Role::Reviewer => "reviewer",
+            Role::FinalReview => "final_review",
+        }
+    }
+
+    pub fn flag(self) -> &'static str {
+        match self {
+            Role::Builder => "--builder-model",
+            Role::Reviewer => "--reviewer-model",
+            Role::FinalReview => "--final-review-model",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Builder => "builder",
+            Role::Reviewer => "reviewer",
+            Role::FinalReview => "final review",
+        }
+    }
+}
+
+impl ExecutionModels {
+    /// What a flag or config value says to put a role back on the host's default model.
+    pub const HOST_DEFAULT: &'static str = "default";
+
+    pub fn model(&self, role: Role) -> Option<&str> {
+        match role {
+            Role::Builder => self.builder.as_deref(),
+            Role::Reviewer => self.reviewer.as_deref(),
+            Role::FinalReview => self.final_review.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, role: Role, model: Option<String>) {
+        match role {
+            Role::Builder => self.builder = model,
+            Role::Reviewer => self.reviewer = model,
+            Role::FinalReview => self.final_review = model,
+        }
+    }
+
+    /// Applies these requested changes to `previous`: an unset role keeps its
+    /// previous model and `HOST_DEFAULT` clears it. `None` when no role names a model.
+    pub(super) fn over(self, previous: ExecutionModels) -> Option<ExecutionModels> {
+        let mut merged = previous;
+        for role in Role::ALL {
+            match self.model(role) {
+                None => {}
+                Some(Self::HOST_DEFAULT) => merged.set(role, None),
+                Some(model) => merged.set(role, Some(model.to_owned())),
+            }
+        }
+        (merged != ExecutionModels::default()).then_some(merged)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ExecutionTerms {
     pub host: String,
@@ -118,6 +200,8 @@ pub struct ExecutionTerms {
     pub branch: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<ExecutionLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<ExecutionModels>,
 }
 
 impl ExecutionTerms {
@@ -129,8 +213,18 @@ impl ExecutionTerms {
         };
         let recovery = if self.launch { "enabled" } else { "disabled" };
         let limits = self.limits.unwrap_or_default();
+        let chosen = self.models.clone().unwrap_or_default();
+        let models = Role::ALL
+            .map(|role| {
+                format!(
+                    "{} {}",
+                    role.label(),
+                    chosen.model(role).unwrap_or("host default")
+                )
+            })
+            .join(", ");
         format!(
-            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}. {} calls total, {} fixes and {} restarts per step, verification {}s, agent {}s",
+            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}. {} calls total, {} fixes and {} restarts per step, verification {}s, agent {}s. Models: {models}",
             self.host,
             self.branch,
             limits.max_calls,
@@ -543,6 +637,28 @@ mod tests {
 
     fn read(value: &Value) -> Result<State, String> {
         State::from_json(value)
+    }
+
+    #[test]
+    fn requested_models_keep_replace_or_clear_the_previous_ones() {
+        let models =
+            |builder: Option<&str>, reviewer: Option<&str>, last: Option<&str>| ExecutionModels {
+                builder: builder.map(str::to_owned),
+                reviewer: reviewer.map(str::to_owned),
+                final_review: last.map(str::to_owned),
+            };
+        let previous = models(Some("sonnet"), Some("haiku"), None);
+        let requested = models(None, Some(ExecutionModels::HOST_DEFAULT), Some("opus"));
+        assert_eq!(
+            requested.over(previous.clone()),
+            Some(models(Some("sonnet"), None, Some("opus")))
+        );
+        assert_eq!(
+            ExecutionModels::default().over(previous.clone()),
+            Some(previous)
+        );
+        let cleared = models(Some(ExecutionModels::HOST_DEFAULT), None, None);
+        assert_eq!(cleared.over(models(Some("sonnet"), None, None)), None);
     }
 
     #[test]

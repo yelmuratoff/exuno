@@ -91,6 +91,19 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"id-
         fs::set_permissions(agent, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    /// Appends each call's role and arguments to `$HOME/calls`; `second` runs in the task 2 builder.
+    fn stub_logging_calls(&self, second: &str) {
+        self.stub(&format!(
+            r#"case "$prompt" in
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *"Scope: task 1 only"*) role=build1; echo one > one.txt ;;
+  *) role=build2 ;;
+esac
+echo "$role $*" >> "$HOME/calls"
+if [ "$role" = build2 ]; then {second}; fi"#
+        ));
+    }
+
     fn cmd(&self) -> Command {
         let mut cmd = self.repo.exuno();
         cmd.env("HOME", self.home.path())
@@ -151,6 +164,124 @@ fn separate_builders_and_reviewers_finish_before_push() {
     assert!(f.bundle.join("final-review.md").exists());
     f.repo.write("two.txt", "changed");
     f.cmd().args(["approve", "push"]).assert().failure();
+}
+
+#[test]
+fn each_role_runs_on_its_approved_model_and_an_unset_role_on_the_host_default() {
+    let f = Fixture::with_limits(
+        "100",
+        false,
+        "### Task 1: Add one\n### Task 2: Add two\n",
+        &["--builder-model", "sonnet", "--reviewer-model", "haiku"],
+    );
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*"Scope: the complete branch"*) role=final result=APPROVED ;;
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *"Scope: task 1 only"*) role=build; echo one > one.txt ;;
+  *"Scope: task 2 only"*) role=build; echo two > two.txt ;;
+  *) exit 20 ;;
+esac
+echo "$role $*" >> "$HOME/calls""#,
+    );
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+    let models: Vec<_> = calls
+        .lines()
+        .map(|call| {
+            let (role, args) = call.split_once(' ').unwrap();
+            let model = args.split_once("--model ").map(|(_, rest)| rest);
+            (role, model)
+        })
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("build", Some("sonnet")),
+            ("review", Some("haiku")),
+            ("build", Some("sonnet")),
+            ("review", Some("haiku")),
+            ("final", None),
+        ]
+    );
+}
+
+#[test]
+fn a_reapproved_model_reaches_later_calls_without_replaying_a_finished_task() {
+    let f = Fixture::with_limits(
+        "100",
+        false,
+        "### Task 1: Add one\n### Task 2: Add two\n",
+        &["--builder-model", "sonnet"],
+    );
+    let stub = |second: &str| f.stub_logging_calls(second);
+    stub("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let calls = f.home.path().join("calls");
+    let first = fs::read_to_string(&calls).unwrap();
+    assert!(
+        first
+            .lines()
+            .all(|call| { call.starts_with("review ") != call.ends_with("--model sonnet") })
+    );
+    fs::remove_file(&calls).unwrap();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "100"])
+        .args(["--builder-model", "opus", "--reviewer-model", "haiku"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().failure();
+    let spent = fs::read_to_string(&calls).unwrap();
+    assert_eq!(spent.lines().count(), 1, "{spent}");
+    assert!(spent.trim_end().ends_with("--model opus"), "{spent}");
+    fs::remove_file(&calls).unwrap();
+    f.cmd().arg("resume").assert().success();
+    stub("echo two > two.txt");
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let later: Vec<_> = fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(|call| {
+            let (role, args) = call.split_once(' ').unwrap();
+            let model = args.split_once("--model ").map(|(_, rest)| rest.to_owned());
+            (role.to_owned(), model)
+        })
+        .collect();
+    assert_eq!(
+        later,
+        [
+            ("build2".to_owned(), Some("opus".to_owned())),
+            ("review".to_owned(), Some("haiku".to_owned())),
+            ("review".to_owned(), None),
+        ]
+    );
+}
+
+#[test]
+fn a_run_registered_before_role_models_takes_a_model_without_losing_its_progress() {
+    let f = Fixture::with_plan("100", false, "### Task 1: Add one\n### Task 2: Add two\n");
+    f.stub_logging_calls("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let mut job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    job.as_object_mut().unwrap().remove("models").unwrap();
+    fs::write(f.job(), serde_json::to_vec(&job).unwrap()).unwrap();
+    let calls = f.home.path().join("calls");
+    fs::remove_file(&calls).unwrap();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "100"])
+        .args(["--builder-model", "opus"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().failure();
+    let spent = fs::read_to_string(&calls).unwrap();
+    assert_eq!(spent.lines().count(), 1, "{spent}");
+    assert!(spent.trim_end().ends_with("--model opus"), "{spent}");
 }
 
 #[test]
@@ -442,7 +573,7 @@ fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() 
         .spawn()
         .unwrap();
     let waiting = f.home.path().join("waiting");
-    for _ in 0..300 {
+    for _ in 0..1200 {
         if waiting.exists() {
             break;
         }

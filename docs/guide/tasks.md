@@ -92,6 +92,25 @@ Use whole numbers. Set fixes or restarts to zero to disable them. Call limits an
 
 While a supervised task awaits plan approval or is blocked during execution or final review, repeat `supervise` with the same host, budget, branch and recovery setting and the limits you want to change. Omitted limits keep their values. Check `exuno task resume-context --bundle DIR` and obtain fresh plan approval. Changing limits preserves spending and step counters. Existing bundles without stored limits use the defaults on their next run.
 
+By default every agent call runs on the host's own default model, usually the one your sessions use. To run a role on a different model, name it in `supervise`.
+
+| Option | Role |
+| --- | --- |
+| `--builder-model` | Builds each task and applies fixes, including fixes after the final review |
+| `--reviewer-model` | Reviews each task |
+| `--final-review-model` | Reviews the whole branch in `finalizing` |
+
+The name goes to the host unchanged, as `claude --model` or `codex exec --model`, so use a name that host accepts. Without project defaults, a role you leave out of the first `supervise` stays on the host default. For example, `exuno task supervise --bundle DIR --host claude --budget-cents 500 --builder-model sonnet --reviewer-model sonnet` builds and reviews each task on Sonnet and leaves the final review on the default model. A cheaper model can need more calls for the same task, so keep room in `--max-calls` and `--max-fixes`.
+
+Project defaults go under `tasks.models` with the keys `builder`, `reviewer` and `final_review`. They follow the same rules as limits. The first `supervise` reads them, flags override them, the bundle stores the result, and the plan summary shows it. Changing a model later needs the same repeat of `supervise` and a fresh plan approval. In that repeat a role you leave out keeps its model. To return a role to the host default, pass `default` as its model, for example `--reviewer-model default`. The same value under `tasks.models` leaves that role on the host default.
+
+```yaml
+tasks:
+  models:
+    builder: sonnet
+    reviewer: sonnet
+```
+
 Each task has a builder and a separate reviewer. The runner verifies the working tree and requires the reviewer to cite a changed path and a concrete observation. Inspect this evidence when assessing the review. In `finalizing` another reviewer checks the entire branch. The runner stops at `awaiting_push_approval` and never pushes. A change to the checked files invalidates approval. Inspect `journal.jsonl`, the attempt reports and `final-review.md` inside the bundle.
 
 On macOS, adding `--launch-agent` to `supervise` makes plan approval register this job in `~/.exuno/task-runs`. A user LaunchAgent must invoke `exuno task recover` periodically. Registration alone does not install a service. Recovery only considers enrolled, approved, active jobs. It skips a busy working tree and waits for a surviving child to exit. If a run stops for user input, inspect the reason before running `exuno task resume --bundle DIR`. To restart a foreground run, use `exuno task run --bundle DIR` with its existing budget. The `com.exuno.task-recovery` service requests a local notification when recovered work blocks or needs push approval. For an exhausted budget, repeat `supervise` while blocked with a higher total and otherwise identical settings. Obtain fresh plan approval. Enrolled jobs can restart immediately. Earlier spending and reported overruns count against the new total. Keep the registry private. It contains paths, verification commands, approval fingerprints, session IDs and remaining allowances.

@@ -642,6 +642,7 @@ mod tests {
         state.schema_version = SUPERVISED_SCHEMA;
         state.execution = Some(ExecutionTerms {
             limits: None,
+            models: None,
             host: "claude".into(),
             budget: 500,
             launch: false,
