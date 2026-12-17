@@ -79,6 +79,22 @@ impl Settings {
         }
     }
 
+    /// The index as an absolute engine path `sync` may write; `Err` carries the
+    /// refusal for a store outside the project or an index behind a link to a
+    /// place sync never writes.
+    pub fn index_output(&self, paths: &Paths) -> Result<String, String> {
+        let index = format!("{}/{}", self.store_dir(paths)?, self.index);
+        match paths.unsafe_output(&index, true) {
+            Some(reason) => Err(crate::Error::UnsafeOutput {
+                action: "write",
+                path: self.index_path(),
+                reason,
+            }
+            .to_string()),
+            None => Ok(index),
+        }
+    }
+
     /// The index, relative to the project root.
     pub fn index_path(&self) -> String {
         format!("{}/{}", self.dir, self.index)

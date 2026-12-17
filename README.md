@@ -49,7 +49,7 @@ A sync goes through these steps:
 2. **Work out each tool's config.** Every tool is described by a YAML file that ships inside the binary: where its files go, which extension they get, what header they need. If you put a file with the same name in `.ai/src/tools/`, your values replace the shipped ones.
 3. **Stop if someone hand-edited a generated file.** Exuno remembers the hash of every file it wrote in `.ai/.sync-manifest`. If a generated file changed since the last sync, it stops and tells you which one, so the edit isn't lost.
 4. **Back up, then write.** Exuno copies everything it is about to change into `.ai/backups/`, then writes each tool's files and removes the ones it wrote earlier for tools you turned off. If anything fails, it puts the old files back. `exuno rollback` undoes a sync that worked but that you didn't want.
-5. **Record what it wrote.** Exuno updates the manifest and its block in `.gitignore`, plus one in `.gitattributes` when [project memory](#shared-agent-memory) is on.
+5. **Record what it wrote.** Exuno updates the manifest and its block in `.gitignore`. When [project memory](#shared-agent-memory) is on, it also updates its block in `.gitattributes` and rebuilds the memory index.
 
 Rules apply everywhere by default. To make a rule apply only to certain files, give it `paths:` frontmatter with a list of globs. Exuno then writes each tool's own way of saying "only for these files" (`alwaysApply: false` for Cursor, `applyTo:` for Copilot, `trigger: glob` for Windsurf; Claude keeps `paths:`), so the agent loads the rule only when it works on a matching file.
 
@@ -134,7 +134,7 @@ With project memory on, the project's notes live in `.ai/memory/` and are commit
 
 - Every sync adds a short "Project Memory" section to each tool's agents file. It tells the agent to read `.ai/memory/MEMORY.md` when a task starts and to save project facts there, one file per note. `CLAUDE.md` also imports the index, so Claude Code loads it at session start.
 - Personal notes, such as your preferences or corrections to how the agent works, stay in the tool's own memory.
-- Sync marks the index `merge=union` in `.gitattributes`, so two branches that each add a note merge without a conflict.
+- Sync builds the index from each note's `name` and `description`, sorted by file path, so agents don't edit it and notes from parallel branches usually merge without a conflict. When two do conflict, `exuno sync` writes the index again. Sync also marks the index `merge=union` in `.gitattributes` for local merges.
 - In Claude Code, the guard hook refuses a project note written to Claude's own memory and names the path in `.ai/memory/` to use instead.
 
 Notes reach the team the way code does, through review. To turn it on in an existing project, add this to `.ai/exuno.yaml`, run `exuno sync`, and run `exuno memory adopt` to copy in the notes your agents already wrote:
@@ -144,7 +144,7 @@ memory:
   enabled: true
 ```
 
-`exuno memory check` finds broken indexes, duplicate notes, and paths that no longer exist, and the built-in `memory-review` skill walks an agent through a deeper review. The options are in [Project memory](docs/guide/configuration.md#project-memory).
+`exuno memory check` finds an index sync has not rebuilt, broken indexes in the tools' own memory, duplicate notes, and paths that no longer exist, and the built-in `memory-review` skill walks an agent through a deeper review. The options are in [Project memory](docs/guide/configuration.md#project-memory).
 
 ## What goes in `.ai/src/`
 

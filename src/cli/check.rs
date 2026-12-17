@@ -190,6 +190,19 @@ pub fn check(root: &str, env: &Env) -> Result<Report, Error> {
         }
     }
 
+    if let Some(settings) = &run.memory
+        && let Ok(index) = settings.index_output(&session.paths)
+    {
+        let rel = settings.index_path();
+        let dir = paths::parent(&index);
+        let expected = crate::cli::memory::project_index_of(Path::new(&dir), &settings.index);
+        match std::fs::read(&index) {
+            Ok(bytes) if crate::cli::memory::index_matches(&bytes, &expected) => {}
+            Ok(_) => differences.push(format!("Files {rel} differ")),
+            Err(_) => differences.push(format!("Missing: {rel}")),
+        }
+    }
+
     if differences.is_empty() && stops.is_empty() {
         report.out("✓ Exuno configurations are safe and synced.");
         return Ok(report);
@@ -339,6 +352,11 @@ pub(crate) fn hazards(
             .entry(("write", reason))
             .or_default()
             .push(".gitignore".to_string());
+    }
+    if let Some(settings) = &run.memory
+        && let Err(refusal) = settings.index_output(&rendered.paths)
+    {
+        found.refusals.push(refusal);
     }
     for rel in recorded.iter().flatten() {
         let abs = format!("{root}/{rel}");

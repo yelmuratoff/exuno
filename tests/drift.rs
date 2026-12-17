@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Project;
+use common::{Project, future_mtime, set_mtime};
 use predicates::prelude::*;
 use std::time::{Duration, SystemTime};
 
@@ -19,18 +19,6 @@ fn synced_project() -> Project {
         .success();
     project.exuno().arg("sync").assert().success();
     project
-}
-
-/// Sets a file's mtime, the way `touch -t` pins it in the bats suite.
-fn set_mtime(path: &std::path::Path, time: SystemTime) {
-    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    let times = std::fs::FileTimes::new().set_modified(time);
-    file.set_times(times).unwrap();
-}
-
-fn future_mtime() -> SystemTime {
-    // 2030-12-31, well after anything the test writes "now".
-    SystemTime::UNIX_EPOCH + Duration::from_secs(1_924_991_999)
 }
 
 fn past_mtime() -> SystemTime {

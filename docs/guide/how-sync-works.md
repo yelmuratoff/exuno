@@ -22,7 +22,7 @@
    - Settings, MCP, and hooks are resolved from your overrides and the shipped base.
    - A `post_sync` command runs only when `EXUNO_ALLOW_POST_SYNC=true` is set in the environment. The repository can't turn it on by itself.
    - Exuno never writes, copies, or removes an output through a symlink that leads outside the project, into `.ai/` or `.git/`, or into a source directory, and the same goes for a symlinked `.gitignore`. Such a write stops the run before anything is written and names the link and where it leads; `sync --dry-run` and `check` report it. Symlinks that stay among the outputs are followed as usual, and removing a link removes only the link.
-9. **Finish.** Exuno updates its block in `.gitignore`, and with project memory on its block in `.gitattributes`, then writes `.ai/.sync-manifest`. Files nothing recorded stay where they are. Old backups are pruned.
+9. **Finish.** Exuno updates its block in `.gitignore`. With project memory on, it also updates its block in `.gitattributes` and rebuilds the memory index from the notes. Then it writes `.ai/.sync-manifest`. Files nothing recorded stay where they are. Old backups are pruned.
 
 Running `exuno sync` twice in a row gives the same files. `exuno check` relies on that: it renders everything in memory and compares the result with what's on disk.
 
@@ -98,6 +98,7 @@ Exuno manages the files it wrote, which `.ai/.sync-manifest` records. A file in 
 | Skills, commands, and agents folders | Updated from the source. A recorded file or folder whose source is gone is removed; a file sync never wrote, such as a cache or `.DS_Store` inside a skill folder, stays. |
 | `.gitignore` | Only the block between `AI SYNC GENERATED START` and `END` is managed. |
 | `.gitattributes` | Only the same kind of block, holding `.ai/memory/MEMORY.md merge=union`. Sync writes it while project memory is on and empties it after you turn memory off. |
+| `.ai/memory/MEMORY.md` | Rebuilt from the notes' frontmatter while project memory is on, replacing any hand edit. It is not recorded in the manifest, so an edit never stops sync. |
 
 If you already have tool config, `exuno init` adopts it into `.ai/src/` first. To move files by hand, see [Migrating existing tool configs](migrating.md#existing-tool-configs).
 

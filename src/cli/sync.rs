@@ -385,7 +385,13 @@ fn is_stale(root: &str, run: &Run, tools_dir: &str) -> bool {
     if let Some(config) = run.config_path.as_ref().filter(|p| Path::new(p).is_file()) {
         roots.push(config.clone());
     }
+    if let Some(memory) = &run.memory
+        && !Path::new(root).join(memory.index_path()).is_file()
+    {
+        return true;
+    }
     let sources = &run.sources;
+    let memory_dir = run.memory.as_ref().map_or("", |memory| memory.dir.as_str());
     for rel in [
         sources.agents.as_str(),
         sources.rules.as_str(),
@@ -393,6 +399,7 @@ fn is_stale(root: &str, run: &Run, tools_dir: &str) -> bool {
         sources.commands.as_str(),
         sources.subagents.as_str(),
         tools_dir,
+        memory_dir,
     ] {
         if rel.is_empty() {
             continue;
@@ -707,6 +714,14 @@ fn start_transaction(
             targets.push(link);
         }
     }
+    if let Some(index) = memory_index(s, run)? {
+        if Path::new(&index).is_symlink()
+            && let Ok(target) = std::fs::canonicalize(&index)
+        {
+            targets.push(crate::paths::from_disk(&target));
+        }
+        targets.push(index);
+    }
     targets.push(format!("{root}/{}", manifest::REL));
     s.interrupt = Some(Interrupt::arm());
     tx.retention = run.retention;
@@ -751,6 +766,65 @@ fn managed_git_file(s: &mut Session, root: &str, name: &str) -> Result<PathBuf, 
     Ok(std::fs::canonicalize(&link).unwrap_or(link))
 }
 
+/// The project memory index this run rebuilds, as an absolute engine path:
+/// refused when the store or the index is not a safe output.
+fn memory_index(s: &mut Session, run: &Run) -> Result<Option<String>, Stop> {
+    let Some(settings) = &run.memory else {
+        return Ok(None);
+    };
+    match settings.index_output(&s.paths) {
+        Ok(index) => Ok(Some(index)),
+        Err(message) => {
+            s.log.error(&message);
+            Err(Stop(1))
+        }
+    }
+}
+
+/// Writes the project memory index from the notes in its store, when it differs.
+fn rebuild_memory_index(s: &mut Session, run: &Run) -> Result<(), Stop> {
+    if s.dry_run
+        && let Some(settings) = &run.memory
+        && settings.index_output(&s.paths).is_err()
+    {
+        return Ok(());
+    }
+    let (Some(settings), Some(index)) = (&run.memory, memory_index(s, run)?) else {
+        return Ok(());
+    };
+    let index = PathBuf::from(index);
+    let dir = index.parent().unwrap_or(Path::new("")).to_path_buf();
+    let text = crate::cli::memory::project_index_of(&dir, &settings.index);
+    let current = match std::fs::read(&index) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io(s, Error::io(&index, e))),
+    };
+    if current
+        .as_deref()
+        .is_some_and(|bytes| crate::cli::memory::index_matches(bytes, &text))
+    {
+        return Ok(());
+    }
+    let shown = settings.index_path();
+    if s.dry_run {
+        s.log.info(&format!("Would rebuild {shown} (dry-run)"));
+        s.log.blank();
+        return Ok(());
+    }
+    s.log.info(&format!("Rebuilding {shown}"));
+    std::fs::create_dir_all(&dir).map_err(|e| io(s, Error::io(&dir, e)))?;
+    let written = if current.is_some() {
+        let target = std::fs::canonicalize(&index).unwrap_or(index);
+        crate::engine::staging::write_beside(&target, text.as_bytes())
+    } else {
+        crate::engine::staging::create_beside(&index, text.as_bytes())
+    };
+    written.map_err(|e| io(s, e))?;
+    s.log.blank();
+    Ok(())
+}
+
 /// `_finalize_run`.
 fn finalize(
     s: &mut Session,
@@ -781,6 +855,7 @@ fn finalize(
             s.log.blank();
         }
     }
+    rebuild_memory_index(s, run)?;
     render::checkpoint(s)?;
     if !s.dry_run {
         let touched = s.touched().clone();

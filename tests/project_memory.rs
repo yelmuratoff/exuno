@@ -116,6 +116,244 @@ fn sync_marks_the_index_for_union_merges_so_parallel_notes_never_conflict() {
     );
 }
 
+const INDEX: &str = ".ai/memory/MEMORY.md";
+const INDEX_HEADER: &str = "<!-- exuno sync builds this file from each note's frontmatter. Edit the notes, not this file. -->\n";
+
+/// The index sync writes for `lines`.
+fn built_index(lines: &[&str]) -> String {
+    let mut text = INDEX_HEADER.to_string();
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+/// A memory project with no `.gitattributes`, so git merges the index the
+/// way a hosting service's server-side merge does, without `merge=union`.
+fn project_without_union() -> Project {
+    let project = memory_project(&["claude"]);
+    let config = project.read(".ai/exuno.yaml").replace(
+        "gitignore:\n  update: true\n",
+        "gitignore:\n  update: false\n",
+    );
+    project.write(".ai/exuno.yaml", &config);
+    project
+}
+
+/// Writes `note` on a new branch `branch` off the current one, syncs, and
+/// commits, then returns to the branch it started on.
+fn note_on_branch(project: &Project, branch: &str, rel: &str, description: &str) {
+    project.git(&["checkout", "-qb", branch]);
+    project.write(rel, &note("project", description));
+    project.exuno().arg("sync").assert().success();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", branch]);
+    project.git(&["checkout", "-q", "-"]);
+}
+
+#[test]
+fn sync_builds_the_index_from_each_notes_frontmatter_in_byte_order() {
+    let project = memory_project(&["claude"]);
+    project.write(".ai/memory/zeta.md", &note("project", "last"));
+    project.write(
+        ".ai/memory/alpha.md",
+        "---\ndescription: |\n  no name,\n  two lines\ntype: project\n---\n",
+    );
+    project.write(
+        ".ai/memory/sub/deep.md",
+        "---\nname: deep\ntype: reference\n---\n",
+    );
+    project.write(INDEX, "- [Hand](hand.md) — added by an agent\n");
+
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Rebuilding .ai/memory/MEMORY.md"));
+    assert_eq!(
+        project.read(INDEX),
+        built_index(&[
+            "- [alpha](alpha.md) — no name, two lines",
+            "- [deep](sub/deep.md)",
+            "- [n](zeta.md) — last",
+        ])
+    );
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn notes_added_on_parallel_branches_merge_without_union_once_sync_sorts_the_index() {
+    let project = project_without_union();
+    project.write(".ai/memory/b.md", &note("project", "b"));
+    project.write(".ai/memory/d.md", &note("project", "d"));
+    project.exuno().arg("sync").assert().success();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "base"]);
+
+    note_on_branch(&project, "first", ".ai/memory/a.md", "a");
+    note_on_branch(&project, "last", ".ai/memory/z.md", "z");
+    project.git(&["merge", "-q", "--no-edit", "first"]);
+
+    assert!(!project.exists(".gitattributes"));
+    assert!(git_ok(&project, &["merge", "-q", "--no-edit", "last"]));
+    assert_eq!(
+        project.read(INDEX),
+        built_index(&[
+            "- [n](a.md) — a",
+            "- [n](b.md) — b",
+            "- [n](d.md) — d",
+            "- [n](z.md) — z",
+        ])
+    );
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
+fn sync_resolves_a_conflicted_index_from_the_notes() {
+    let project = project_without_union();
+    project.write(".ai/memory/b.md", &note("project", "b"));
+    project.write(".ai/memory/e.md", &note("project", "e"));
+    project.exuno().arg("sync").assert().success();
+    project.git(&["add", "-A"]);
+    project.git(&["commit", "-qm", "base"]);
+
+    note_on_branch(&project, "c", ".ai/memory/c.md", "c");
+    note_on_branch(&project, "d", ".ai/memory/d.md", "d");
+    project.git(&["merge", "-q", "--no-edit", "c"]);
+    assert!(!git_ok(&project, &["merge", "-q", "--no-edit", "d"]));
+    assert!(project.read(INDEX).contains("<<<<<<<"));
+
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project.read(INDEX),
+        built_index(&[
+            "- [n](b.md) — b",
+            "- [n](c.md) — c",
+            "- [n](d.md) — d",
+            "- [n](e.md) — e",
+        ])
+    );
+}
+
+#[test]
+fn if_stale_rebuilds_the_index_after_a_note_changes() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    common::set_mtime(&project.join(".ai/memory/plan.md"), common::future_mtime());
+
+    project
+        .exuno()
+        .args(["sync", "--if-stale"])
+        .assert()
+        .success();
+    assert_eq!(
+        project.read(INDEX),
+        built_index(&["- [n](plan.md) — the plan"])
+    );
+}
+
+#[test]
+fn if_stale_rebuilds_an_index_whose_store_was_removed() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    std::fs::remove_dir_all(project.join(".ai/memory")).unwrap();
+
+    project
+        .exuno()
+        .args(["sync", "--if-stale"])
+        .assert()
+        .success();
+    assert_eq!(project.read(INDEX), built_index(&[]));
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn sync_writes_a_symlinked_index_through_the_link() {
+    let project = memory_project(&["claude"]);
+    project.write("docs/MEMORY.md", "old\n");
+    std::fs::create_dir_all(project.join(".ai/memory")).unwrap();
+    let _ = std::fs::remove_file(project.join(INDEX));
+    std::os::unix::fs::symlink("../../docs/MEMORY.md", project.join(INDEX)).unwrap();
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+
+    project.exuno().arg("sync").assert().success();
+    assert!(project.join(INDEX).is_symlink());
+    assert_eq!(
+        project.read("docs/MEMORY.md"),
+        built_index(&["- [n](plan.md) — the plan"])
+    );
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn sync_refuses_an_index_linked_into_the_sources_before_writing_and_check_says_so() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(".ai/elsewhere/MEMORY.md", &project.read(INDEX));
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink("../elsewhere/MEMORY.md", project.join(INDEX)).unwrap();
+    project.write(".ai/src/rules/late.md", "# Late\n");
+
+    let synced = project.exuno().arg("sync").assert().code(1);
+    let said = String::from_utf8(synced.get_output().stderr.clone()).unwrap();
+    assert!(said.contains(".ai/memory/MEMORY.md"), "{said}");
+    assert!(said.contains("inside .ai/"), "{said}");
+    assert!(!project.exists(".claude/rules/late.md"));
+
+    project
+        .exuno()
+        .args(["sync", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("A real sync would stop"));
+    let report = stdout(project.exuno().arg("check").assert().code(1));
+    assert!(report.contains("A real sync would stop"), "{report}");
+    assert!(report.contains(".ai/memory/MEMORY.md"), "{report}");
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn check_reports_the_refusal_sync_hits_for_an_index_linked_out_of_the_project() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    let away = tempfile::tempdir().unwrap();
+    let outside = away.path().join("MEMORY.md");
+    std::fs::write(&outside, project.read(INDEX)).unwrap();
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink(&outside, project.join(INDEX)).unwrap();
+
+    let synced = project.exuno().arg("sync").assert().failure();
+    let said = String::from_utf8(synced.get_output().stderr.clone()).unwrap();
+    assert!(said.contains(".ai/memory/MEMORY.md"), "{said}");
+    let report = stdout(project.exuno().arg("check").assert().code(1));
+    assert!(report.contains(".ai/memory/MEMORY.md"), "{report}");
+    assert!(!report.contains("safe and synced"), "{report}");
+}
+
+#[test]
+fn check_reports_an_index_sync_has_not_rebuilt() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+
+    project
+        .exuno()
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Files .ai/memory/MEMORY.md differ",
+        ));
+    project.exuno().arg("sync").assert().success();
+    project.exuno().arg("check").assert().success();
+}
+
 #[test]
 fn turning_memory_off_empties_the_gitattributes_block() {
     let project = memory_project(&["claude"]);
@@ -139,6 +377,43 @@ fn gitignore_update_false_leaves_gitattributes_alone() {
     project.write(".ai/exuno.yaml", &config);
     project.exuno().arg("sync").assert().success();
     assert!(!project.exists(".gitattributes"));
+}
+
+#[test]
+fn rollback_takes_back_the_rebuilt_index() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write(INDEX, "- [plan](plan.md) — written by hand\n");
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read(INDEX), built_index(&[]));
+
+    project
+        .exuno()
+        .args(["rollback", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(project.read(INDEX), "- [plan](plan.md) — written by hand\n");
+}
+
+// A file symlink needs std::os::unix.
+#[cfg(unix)]
+#[test]
+fn rollback_takes_back_a_linked_index_and_its_target() {
+    let project = memory_project(&["claude"]);
+    project.exuno().arg("sync").assert().success();
+    project.write("docs/MEMORY.md", "kept by hand\n");
+    std::fs::remove_file(project.join(INDEX)).unwrap();
+    std::os::unix::fs::symlink("../../docs/MEMORY.md", project.join(INDEX)).unwrap();
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(project.read("docs/MEMORY.md"), built_index(&[]));
+
+    project
+        .exuno()
+        .args(["rollback", "--yes"])
+        .assert()
+        .success();
+    assert!(project.join(INDEX).is_symlink());
+    assert_eq!(project.read("docs/MEMORY.md"), "kept by hand\n");
 }
 
 #[test]
@@ -468,21 +743,18 @@ fn memory_check_leaves_a_tool_stores_wikilink_to_a_future_note_alone() {
 }
 
 #[test]
-fn memory_check_holds_the_project_store_to_its_types_and_index() {
+fn memory_check_holds_the_project_store_to_its_types_and_built_index() {
     let project = memory_project(&["claude"]);
     let home = home(&project);
     project.write(".ai/memory/taste.md", &note("feedback", "likes tabs"));
     project.write(".ai/memory/loose.md", &note("project", "loose"));
     let mut index = "- [Taste](taste.md)\n- [Gone](gone.md)\n- [Taste](taste.md)\n".to_string();
     index.push_str(&"- filler\n".repeat(200));
-    project.write(".ai/memory/MEMORY.md", &index);
+    project.write(INDEX, &index);
 
     let report = stdout(memory(&project, &home, &["check"]).code(1));
-    assert!(!report.contains("lines load"), "{report}");
     for expected in [
-        "MEMORY.md: links to gone.md, which does not exist",
-        "MEMORY.md: lists taste.md more than once; keep one line",
-        "loose.md: not listed in MEMORY.md",
+        "MEMORY.md: is out of date; run exuno sync to rebuild it",
         "taste.md: type 'feedback' is not one of project, reference",
     ] {
         assert!(
@@ -490,6 +762,34 @@ fn memory_check_holds_the_project_store_to_its_types_and_index() {
             "missing {expected:?} in\n{report}"
         );
     }
+    for absent in ["lines load", "gone.md", "more than once", "not listed"] {
+        assert!(!report.contains(absent), "{absent} reported in\n{report}");
+    }
+
+    project.exuno().arg("sync").assert().success();
+    let report = stdout(memory(&project, &home, &["check"]).code(1));
+    assert!(!report.contains("out of date"), "{report}");
+}
+
+#[test]
+fn an_index_checked_out_with_crlf_line_endings_counts_as_built() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.exuno().arg("sync").assert().success();
+    let crlf = project.read(INDEX).replace('\n', "\r\n");
+    project.write(INDEX, &crlf);
+
+    project.exuno().arg("check").assert().success();
+    let report = stdout(memory(&project, &home, &["check"]).success());
+    assert!(!report.contains("out of date"), "{report}");
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Rebuilding").not());
+    assert_eq!(project.read(INDEX), crlf);
 }
 
 #[test]
@@ -497,7 +797,7 @@ fn doctor_counts_the_project_store_in_the_memory_section() {
     let project = memory_project(&["claude"]);
     let home = home(&project);
     project.write(".ai/memory/plan.md", &note("project", "the plan"));
-    project.write(".ai/memory/MEMORY.md", "- [Plan](plan.md) — the plan\n");
+    project.exuno().arg("sync").assert().success();
     doctor(&project, &home).stdout(predicate::str::contains(
         "Agent memory: 1 note, nothing to fix",
     ));
@@ -536,15 +836,14 @@ fn memory_adopt_copies_project_notes_and_leaves_every_tool_copy() {
         &store.join("MEMORY.md"),
         "# Memory Index\n\n- [Plan](plan.md) — the plan\n- [Taste](taste.md) — likes tabs\n",
     );
-    project.write(".ai/memory/MEMORY.md", "# Project memory\n");
+    project.write(INDEX, "# Project memory\n");
 
     let said = stdout(memory(&project, &home, &["adopt"]).success());
     for expected in [
         "plan.md → .ai/memory/plan.md",
         "taste.md is 'feedback' — stays with claude",
-        "Copied 1 note into .ai/memory/; commit it so every agent reads it",
+        "Copied 1 note into .ai/memory/; run exuno sync to list it in MEMORY.md, then commit the store",
         "delete them and\ntheir lines in the tool's own index",
-        "MEMORY.md gains:\n    - [Plan](plan.md) — the plan\n",
     ] {
         assert!(said.contains(expected), "missing {expected:?} in\n{said}");
     }
@@ -552,11 +851,13 @@ fn memory_adopt_copies_project_notes_and_leaves_every_tool_copy() {
         project.read(".ai/memory/plan.md"),
         note("project", "the plan")
     );
-    assert_eq!(
-        project.read(".ai/memory/MEMORY.md"),
-        "# Project memory\n- [Plan](plan.md) — the plan\n"
-    );
+    assert_eq!(project.read(INDEX), "# Project memory\n");
     assert!(store.join("plan.md").exists() && store.join("taste.md").exists());
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(
+        project.read(INDEX),
+        built_index(&["- [n](plan.md) — the plan"])
+    );
 
     let again = stdout(memory(&project, &home, &["adopt"]).success());
     assert!(
@@ -586,30 +887,13 @@ fn memory_adopt_takes_the_same_note_from_two_stores_once() {
 
     let said = stdout(memory(&project, &home, &["adopt"]).success());
     assert!(said.contains("Copied 2 notes into .ai/memory/"), "{said}");
-    let index = project.read(".ai/memory/MEMORY.md");
-    assert_eq!(index.matches("(plan.md)").count(), 1, "{index}");
-    assert_eq!(index.matches("(links.md)").count(), 1, "{index}");
-}
-
-#[test]
-fn memory_adopt_indexes_a_held_note_once() {
-    let project = memory_project(&["claude"]);
-    let home = home(&project);
-    let store = claude_store(&project, &home);
-    write(&store.join("plan.md"), &note("project", "the plan"));
-    write(&store.join("other.md"), &note("project", "other"));
-    project.write(".ai/memory/plan.md", &note("project", "the plan"));
-    project.write(".ai/memory/other.md", &note("project", "other"));
-    project.write(
-        ".ai/memory/MEMORY.md",
-        "- [Other](other.md) — from a teammate\n",
-    );
-
-    memory(&project, &home, &["adopt"]).success();
     assert_eq!(
-        project.read(".ai/memory/MEMORY.md"),
-        "- [Other](other.md) — from a teammate\n- [n](plan.md) — the plan\n"
+        said.matches("plan.md → .ai/memory/plan.md").count(),
+        1,
+        "{said}"
     );
+    assert!(said.contains("plan.md is already in .ai/memory/"), "{said}");
+    assert!(project.exists(".ai/memory/links.md"));
 }
 
 #[test]
@@ -752,33 +1036,4 @@ fn memory_adopt_withholds_a_note_with_a_credential() {
         "{said}"
     );
     assert!(!project.exists(".ai/memory/deploy.md"));
-}
-
-#[test]
-fn memory_adopt_adds_a_line_linking_two_notes_once() {
-    let project = memory_project(&["claude"]);
-    let home = home(&project);
-    let store = claude_store(&project, &home);
-    write(&store.join("a.md"), &note("project", "a"));
-    write(&store.join("b.md"), &note("project", "b"));
-    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
-
-    memory(&project, &home, &["adopt"]).success();
-    assert_eq!(
-        project.read(".ai/memory/MEMORY.md"),
-        "- [A](a.md) and [B](b.md)\n"
-    );
-}
-
-#[test]
-fn memory_adopt_builds_a_line_when_the_tool_line_links_a_note_that_stays() {
-    let project = memory_project(&["claude"]);
-    let home = home(&project);
-    let store = claude_store(&project, &home);
-    write(&store.join("a.md"), &note("project", "a"));
-    write(&store.join("b.md"), &note("feedback", "b"));
-    write(&store.join("MEMORY.md"), "- [A](a.md) and [B](b.md)\n");
-
-    memory(&project, &home, &["adopt"]).success();
-    assert_eq!(project.read(".ai/memory/MEMORY.md"), "- [n](a.md) — a\n");
 }

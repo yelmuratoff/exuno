@@ -19,8 +19,8 @@ Review the notes coding agents keep between sessions and propose changes; the us
 4. **Verify before you report.** Open both notes behind every contradiction and every duplicate. Check every "stale" claim against the file, command, or version it names. Drop a finding you cannot confirm.
 5. **Report.** Use the template below, high-impact findings first. Then ask the user one question per decision, with the recommended action first, in as few rounds as the decisions allow.
 6. **Apply only what the user approved.**
-   - Delete or rewrite a note, and keep its line in the store's index (`MEMORY.md` for Claude Code and, by default, the project store) in step with it.
-   - Move a project note from a tool's store into the project store with `exuno memory adopt`. Once `.ai/memory/` is committed, delete the tool's copy and its index line.
+   - Delete or rewrite a note. In a tool's store, keep its line in the index (`MEMORY.md` for Claude Code) in step with it; in the project store, run `exuno sync`, which rebuilds the index from the notes.
+   - Move a project note from a tool's store into the project store with `exuno memory adopt`, then run `exuno sync`. Once `.ai/memory/` is committed, delete the tool's copy and its index line.
    - Promote a lesson with `exuno memory promote <note> --rule <name>`, edit the new rule in `.ai/src/rules/`, run `exuno sync`, then replace the note with one line that points at the rule.
 7. **Confirm.** Run `exuno memory check --all` again and show the counts before and after.
 
