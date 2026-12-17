@@ -640,6 +640,28 @@ mod tests {
     }
 
     #[test]
+    fn requested_models_keep_replace_or_clear_the_previous_ones() {
+        let models =
+            |builder: Option<&str>, reviewer: Option<&str>, last: Option<&str>| ExecutionModels {
+                builder: builder.map(str::to_owned),
+                reviewer: reviewer.map(str::to_owned),
+                final_review: last.map(str::to_owned),
+            };
+        let previous = models(Some("sonnet"), Some("haiku"), None);
+        let requested = models(None, Some(ExecutionModels::HOST_DEFAULT), Some("opus"));
+        assert_eq!(
+            requested.over(previous.clone()),
+            Some(models(Some("sonnet"), None, Some("opus")))
+        );
+        assert_eq!(
+            ExecutionModels::default().over(previous.clone()),
+            Some(previous)
+        );
+        let cleared = models(Some(ExecutionModels::HOST_DEFAULT), None, None);
+        assert_eq!(cleared.over(models(Some("sonnet"), None, None)), None);
+    }
+
+    #[test]
     fn phase_serializes_snake_case() {
         assert_eq!(
             serde_json::to_string(&Phase::AwaitingPlanApproval).unwrap(),

@@ -91,6 +91,19 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"id-
         fs::set_permissions(agent, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    /// Appends each call's role and arguments to `$HOME/calls`; `second` runs in the task 2 builder.
+    fn stub_logging_calls(&self, second: &str) {
+        self.stub(&format!(
+            r#"case "$prompt" in
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *"Scope: task 1 only"*) role=build1; echo one > one.txt ;;
+  *) role=build2 ;;
+esac
+echo "$role $*" >> "$HOME/calls"
+if [ "$role" = build2 ]; then {second}; fi"#
+        ));
+    }
+
     fn cmd(&self) -> Command {
         let mut cmd = self.repo.exuno();
         cmd.env("HOME", self.home.path())
@@ -202,17 +215,7 @@ fn a_reapproved_model_reaches_later_calls_without_replaying_a_finished_task() {
         "### Task 1: Add one\n### Task 2: Add two\n",
         &["--builder-model", "sonnet"],
     );
-    let stub = |second: &str| {
-        f.stub(&format!(
-            r#"case "$prompt" in
-  *"Independent reviewer."*) role=review result=APPROVED ;;
-  *"Scope: task 1 only"*) role=build1; echo one > one.txt ;;
-  *) role=build2 ;;
-esac
-echo "$role $*" >> "$HOME/calls"
-if [ "$role" = build2 ]; then {second}; fi"#
-        ));
-    };
+    let stub = |second: &str| f.stub_logging_calls(second);
     stub("exit 1");
     f.run().assert().failure();
     assert_eq!(f.state()["phase"], "blocked");
@@ -256,6 +259,29 @@ if [ "$role" = build2 ]; then {second}; fi"#
             ("review".to_owned(), None),
         ]
     );
+}
+
+#[test]
+fn a_run_registered_before_role_models_takes_a_model_without_losing_its_progress() {
+    let f = Fixture::with_plan("100", false, "### Task 1: Add one\n### Task 2: Add two\n");
+    f.stub_logging_calls("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let mut job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    job.as_object_mut().unwrap().remove("models").unwrap();
+    fs::write(f.job(), serde_json::to_vec(&job).unwrap()).unwrap();
+    let calls = f.home.path().join("calls");
+    fs::remove_file(&calls).unwrap();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "100"])
+        .args(["--builder-model", "opus"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().failure();
+    let spent = fs::read_to_string(&calls).unwrap();
+    assert_eq!(spent.lines().count(), 1, "{spent}");
+    assert!(spent.trim_end().ends_with("--model opus"), "{spent}");
 }
 
 #[test]

@@ -52,10 +52,16 @@ impl LimitOverrides {
     }
 }
 
-const MODEL_NAME_RULE: &str = "a model name that starts with a letter or digit and holds only letters, digits and . _ - : / [ ], up to 128 characters";
+const MODEL_NAME_MAX: usize = 128;
+
+fn model_name_rule() -> String {
+    format!(
+        "a model name that starts with a letter or digit and holds only letters, digits and . _ - : / [ ], up to {MODEL_NAME_MAX} characters"
+    )
+}
 
 fn model_name(name: &str) -> bool {
-    name.len() <= 128
+    name.len() <= MODEL_NAME_MAX
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .bytes()
@@ -68,7 +74,10 @@ fn models_from_config(config: &str) -> Result<ExecutionModels, Error> {
         let key = format!("tasks.models.{}", role.key());
         let model = crate::config::yaml_subset::found(config, &key);
         if model.as_deref().is_some_and(|name| !model_name(name)) {
-            return Err(Error::Config(format!("{key} requires {MODEL_NAME_RULE}")));
+            return Err(Error::Config(format!(
+                "{key} requires {}",
+                model_name_rule()
+            )));
         }
         models.set(role, model);
     }
@@ -193,8 +202,9 @@ fn validate_terms(terms: &ExecutionTerms) -> Result<(), Error> {
         .find(|role| models.model(*role).is_some_and(|name| !model_name(name)))
     {
         return Err(Error::TaskUsage(format!(
-            "{} requires {MODEL_NAME_RULE}",
-            role.flag()
+            "{} requires {}",
+            role.flag(),
+            model_name_rule()
         )));
     }
     Ok(())
@@ -354,4 +364,24 @@ pub fn finalize(call: &mut Call) -> Result<Output, Error> {
         journal("finalize", Phase::Finalizing, to, None, json!({})),
     )?;
     Ok(phase_output("finalize", to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_role_set_to_default_stays_on_the_host_default() {
+        let config = "tasks:\n  models:\n    builder: default\n    reviewer: haiku\n";
+        let models = models_from_config(config)
+            .unwrap()
+            .over(ExecutionModels::default());
+        assert_eq!(
+            models,
+            Some(ExecutionModels {
+                reviewer: Some("haiku".to_owned()),
+                ..ExecutionModels::default()
+            })
+        );
+    }
 }
