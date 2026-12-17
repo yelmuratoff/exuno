@@ -675,11 +675,15 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn create(prefix: &str) -> Result<Self, Error> {
-        static CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
+        Self::create_at(prefix, nanos)
+    }
+
+    fn create_at(prefix: &str, nanos: u128) -> Result<Self, Error> {
+        static CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("{prefix}.{}.{nanos}.{seq}", std::process::id()));
@@ -2026,23 +2030,11 @@ mod tests {
     }
 
     #[test]
-    fn scratch_directories_created_at_once_in_one_process_get_their_own_names() {
-        let threads = 16;
-        let start = std::sync::Barrier::new(threads);
-        let created: Vec<Result<Scratch, Error>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        start.wait();
-                        Scratch::create("exuno-test-race")
-                    })
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        let dirs: Vec<PathBuf> = created.into_iter().map(|s| s.unwrap().0.clone()).collect();
-        let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
-        assert_eq!(distinct.len(), threads);
+    fn scratch_directories_created_at_the_same_time_get_their_own_names() {
+        let first = Scratch::create_at("exuno-test-same-time", 42).unwrap();
+        let second = Scratch::create_at("exuno-test-same-time", 42).unwrap();
+        assert_ne!(first.0, second.0);
+        assert!(first.0.is_dir() && second.0.is_dir());
     }
 
     #[test]
