@@ -679,7 +679,14 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}.{}.{nanos}", std::process::id()));
+        Self::create_at(prefix, nanos)
+    }
+
+    fn create_at(prefix: &str, nanos: u128) -> Result<Self, Error> {
+        static CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("{prefix}.{}.{nanos}.{seq}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
         let scratch = Self(dir);
         #[cfg(unix)]
@@ -2020,6 +2027,14 @@ mod tests {
         let scratch = Scratch::create("exuno-test").unwrap();
         let mode = std::fs::metadata(&scratch.0).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn scratch_directories_created_at_the_same_time_get_their_own_names() {
+        let first = Scratch::create_at("exuno-test-same-time", 42).unwrap();
+        let second = Scratch::create_at("exuno-test-same-time", 42).unwrap();
+        assert_ne!(first.0, second.0);
+        assert!(first.0.is_dir() && second.0.is_dir());
     }
 
     #[test]
