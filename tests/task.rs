@@ -3404,18 +3404,23 @@ fn role_models_come_from_the_project_and_flags_and_bind_approval() {
     repo.git(&["switch", "-c", "feature"]);
     let dir = bundle(&repo, "role-models");
     fs::write(dir.join("plan.md"), THREE).unwrap();
-    repo.write(
-        ".ai/exuno.yaml",
-        "tasks:\n  models:\n    builder: sonnet\n    reviewer: haiku\n",
-    );
     let supervise = |models: &[&str]| {
         let mut args = SUPERVISE.to_vec();
         args.extend(models);
         run(&dir, &args)
     };
+    let config = ".ai/exuno.yaml";
+    repo.write(config, "tasks:\n  models:\n    reviewer: two words\n");
+    let invalid = supervise(&[]);
+    assert!(!invalid.status.success());
+    assert!(stderr(&invalid).contains("tasks.models.reviewer requires a model name"));
+    repo.write(
+        config,
+        "tasks:\n  models:\n    builder: sonnet\n    reviewer: haiku\n",
+    );
     let refused = supervise(&["--builder-model", "-p"]);
     assert_eq!(refused.status.code(), Some(2));
-    assert!(stderr(&refused).contains("the builder model must start with a letter or digit"));
+    assert!(stderr(&refused).contains("--builder-model requires a model name"));
     let chosen = &["--reviewer-model", "sonnet", "--final-review-model", "opus"];
     assert!(supervise(chosen).status.success());
     let path = dir.join("state.json");
@@ -3434,12 +3439,27 @@ fn role_models_come_from_the_project_and_flags_and_bind_approval() {
             .success()
     );
     assert_eq!(supervise(chosen).status.code(), Some(3));
-    assert!(supervise(&["--builder-model", "opus"]).status.success());
+    let changed = &["--builder-model", "opus", "--reviewer-model", "default"];
+    assert!(supervise(changed).status.success());
     let state = read_json(&path);
     assert_eq!(state["phase"], "awaiting_plan_approval");
-    assert_eq!(state["execution"]["models"]["builder"], "opus");
-    assert_eq!(state["execution"]["models"]["reviewer"], "sonnet");
+    assert_eq!(
+        state["execution"]["models"],
+        serde_json::json!({"builder": "opus", "final_review": "opus"})
+    );
+    assert!(
+        stdout(&run(&dir, &["resume-context"]))
+            .contains("Models: builder opus, reviewer host default, final review opus")
+    );
     assert_eq!(run(&dir, &["next"]).status.code(), Some(3));
+    let cleared = &[
+        "--builder-model",
+        "default",
+        "--final-review-model",
+        "default",
+    ];
+    assert!(supervise(cleared).status.success());
+    assert!(read_json(&path)["execution"].get("models").is_none());
 }
 
 #[test]

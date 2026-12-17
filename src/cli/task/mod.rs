@@ -102,15 +102,15 @@ pub const HELP: Help = Help {
             entries: &[
                 (
                     "--builder-model <name>",
-                    "Model for builders and fixers (default: the host's own)",
+                    "Model for builders and fixers; \"default\" returns to the host's own",
                 ),
                 (
                     "--reviewer-model <name>",
-                    "Model for the reviewer of each task (default: the host's own)",
+                    "Model for the reviewer of each task; \"default\" as above",
                 ),
                 (
                     "--final-review-model <name>",
-                    "Model for the whole-branch review (default: the host's own)",
+                    "Model for the whole-branch review; \"default\" as above",
                 ),
             ],
         },
@@ -456,6 +456,25 @@ mod tests {
         ] {
             let var = |name: &str| (name == only).then(|| format!("{only}-id"));
             assert_eq!(host_sessions(&var), [format!("{only}-id")], "{only}");
+        }
+    }
+
+    #[test]
+    fn the_help_lists_the_model_option_of_every_role() {
+        let models = super::HELP
+            .sections
+            .iter()
+            .find(|section| section.title == "SUPERVISE MODELS")
+            .unwrap();
+        for role in crate::task::state::Role::ALL {
+            assert!(
+                models
+                    .entries
+                    .iter()
+                    .any(|(option, _)| option.starts_with(role.flag())),
+                "{}",
+                role.flag()
+            );
         }
     }
 

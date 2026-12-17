@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::bundle::{Bundle, repo_root};
 use super::fingerprint::{fingerprint, git, head};
-use super::state::{ExecutionLimits, ExecutionModels, Phase, SUPERVISED_SCHEMA, State, TaskStatus};
+use super::state::{
+    ExecutionLimits, ExecutionModels, Phase, Role, SUPERVISED_SCHEMA, State, TaskStatus,
+};
 use super::{Call, Output, checkpoint, child, lifecycle, supervised, verify};
 use crate::Error;
 
@@ -178,6 +180,7 @@ struct Record {
 
 struct Job {
     limits: ExecutionLimits,
+    models: ExecutionModels,
     repo: PathBuf,
     bundle: Bundle,
     file: PathBuf,
@@ -264,6 +267,7 @@ impl Job {
         };
         let mut job = Self {
             limits: terms.limits.unwrap_or_default(),
+            models: terms.models.clone().unwrap_or_default(),
             repo,
             bundle,
             file,

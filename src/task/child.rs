@@ -394,63 +394,60 @@ fn codex_reply(bytes: &[u8]) -> Result<Reply, Error> {
 mod tests {
     use super::*;
 
-    fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Command, Error> {
-        modelled(binary, host, review, cents, None)
-    }
-
-    fn modelled(
-        binary: &Path,
-        host: &str,
-        review: bool,
-        cents: u32,
-        model: Option<&str>,
-    ) -> Result<Command, Error> {
-        super::command(&Request {
+    fn request(host: &str, review: bool, cents: u32) -> Request<'_> {
+        Request {
             cwd: Path::new("."),
             pid_path: Path::new("child.pid"),
-            binary,
+            binary: Path::new("agent"),
             host,
             review,
-            model,
+            model: None,
             prompt: "work",
             cents,
             timeout: 1,
-        })
+        }
+    }
+
+    fn command(host: &str, review: bool, cents: u32) -> Result<Command, Error> {
+        super::command(&request(host, review, cents))
     }
 
     #[test]
     fn a_role_model_reaches_the_host_and_an_unset_one_adds_no_option() {
-        let bin = Path::new("agent");
         for (host, cents) in [("claude", 100), ("codex", 0)] {
-            let default = command(bin, host, false, cents).unwrap();
+            let default = command(host, false, cents).unwrap();
             assert!(!default.get_args().any(|a| a == "--model"), "{host}");
-            let named = modelled(bin, host, true, cents, Some("sonnet")).unwrap();
+            let named = super::command(&Request {
+                model: Some("sonnet"),
+                ..request(host, true, cents)
+            })
+            .unwrap();
             let args: Vec<_> = named.get_args().map(|a| a.to_str().unwrap()).collect();
             assert!(
                 args.windows(2).any(|p| p == ["--model", "sonnet"]),
                 "{host}"
             );
+            if host == "codex" {
+                assert_eq!(args.last(), Some(&"-"));
+            }
         }
-        let codex = modelled(bin, "codex", false, 0, Some("sonnet")).unwrap();
-        assert_eq!(codex.get_args().last().unwrap(), "-");
     }
 
     #[test]
     fn only_the_host_that_enforces_dollar_budgets_takes_a_positive_cap() {
-        let bin = Path::new("agent");
-        assert!(command(bin, "other", false, 500).is_err());
-        assert!(command(bin, "codex", false, 500).is_err());
-        assert!(command(bin, "claude", true, 0).is_err());
+        assert!(command("other", false, 500).is_err());
+        assert!(command("codex", false, 500).is_err());
+        assert!(command("claude", true, 0).is_err());
 
         for review in [false, true] {
-            let claude = command(bin, "claude", review, 105).unwrap();
+            let claude = command("claude", review, 105).unwrap();
             let args: Vec<_> = claude.get_args().map(|a| a.to_str().unwrap()).collect();
             assert!(args.windows(2).any(|p| p == ["--max-budget-usd", "1.05"]));
             let tools = args.windows(2).find(|p| p[0] == "--tools").unwrap()[1];
             assert_eq!(tools.contains("Write"), !review);
             assert_eq!(tools.contains("Edit"), !review);
             assert!(!tools.contains("Bash") && !tools.contains("Agent"));
-            let codex = command(bin, "codex", review, 0).unwrap();
+            let codex = command("codex", review, 0).unwrap();
             let args: Vec<_> = codex.get_args().map(|a| a.to_str().unwrap()).collect();
             let mode = if review {
                 "read-only"

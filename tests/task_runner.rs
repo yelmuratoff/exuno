@@ -195,6 +195,70 @@ echo "$role $*" >> "$HOME/calls""#,
 }
 
 #[test]
+fn a_reapproved_model_reaches_later_calls_without_replaying_a_finished_task() {
+    let f = Fixture::with_limits(
+        "100",
+        false,
+        "### Task 1: Add one\n### Task 2: Add two\n",
+        &["--builder-model", "sonnet"],
+    );
+    let stub = |second: &str| {
+        f.stub(&format!(
+            r#"case "$prompt" in
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *"Scope: task 1 only"*) role=build1; echo one > one.txt ;;
+  *) role=build2 ;;
+esac
+echo "$role $*" >> "$HOME/calls"
+if [ "$role" = build2 ]; then {second}; fi"#
+        ));
+    };
+    stub("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let calls = f.home.path().join("calls");
+    let first = fs::read_to_string(&calls).unwrap();
+    assert!(
+        first
+            .lines()
+            .all(|call| { call.starts_with("review ") != call.ends_with("--model sonnet") })
+    );
+    fs::remove_file(&calls).unwrap();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "100"])
+        .args(["--builder-model", "opus", "--reviewer-model", "haiku"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().failure();
+    let spent = fs::read_to_string(&calls).unwrap();
+    assert_eq!(spent.lines().count(), 1, "{spent}");
+    assert!(spent.trim_end().ends_with("--model opus"), "{spent}");
+    fs::remove_file(&calls).unwrap();
+    f.cmd().arg("resume").assert().success();
+    stub("echo two > two.txt");
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let later: Vec<_> = fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(|call| {
+            let (role, args) = call.split_once(' ').unwrap();
+            let model = args.split_once("--model ").map(|(_, rest)| rest.to_owned());
+            (role.to_owned(), model)
+        })
+        .collect();
+    assert_eq!(
+        later,
+        [
+            ("build2".to_owned(), Some("opus".to_owned())),
+            ("review".to_owned(), Some("haiku".to_owned())),
+            ("review".to_owned(), None),
+        ]
+    );
+}
+
+#[test]
 fn over_budget_result_stops_without_another_dispatch() {
     let f = Fixture::new();
     f.stub(r#"echo '{"type":"result","subtype":"success","is_error":false,"session_id":"x","result":"ok","total_cost_usd":0.21}'

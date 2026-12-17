@@ -100,9 +100,9 @@ By default every agent call runs on the host's own default model, usually the on
 | `--reviewer-model` | Reviews each task |
 | `--final-review-model` | Reviews the whole branch in `finalizing` |
 
-The name goes to the host unchanged, as `claude --model` or `codex exec --model`, so use a name that host accepts. A role you leave out stays on the host default. For example, `exuno task supervise --bundle DIR --host claude --budget-cents 500 --builder-model sonnet --reviewer-model sonnet` builds and reviews each task on Sonnet and leaves the final review on the default model. A cheaper model can need more calls for the same task, so keep room in `--max-calls` and `--max-fixes`.
+The name goes to the host unchanged, as `claude --model` or `codex exec --model`, so use a name that host accepts. On the first `supervise` a role you leave out stays on the host default. For example, `exuno task supervise --bundle DIR --host claude --budget-cents 500 --builder-model sonnet --reviewer-model sonnet` builds and reviews each task on Sonnet and leaves the final review on the default model. A cheaper model can need more calls for the same task, so keep room in `--max-calls` and `--max-fixes`.
 
-Project defaults go under `tasks.models` with the keys `builder`, `reviewer` and `final_review`. They follow the same rules as limits. The first `supervise` reads them, flags override them, the bundle stores the result, and the plan summary shows it. Changing a model later needs the same repeat of `supervise` and a fresh plan approval.
+Project defaults go under `tasks.models` with the keys `builder`, `reviewer` and `final_review`. They follow the same rules as limits. The first `supervise` reads them, flags override them, the bundle stores the result, and the plan summary shows it. Changing a model later needs the same repeat of `supervise` and a fresh plan approval. In that repeat a role you leave out keeps its model. To return a role to the host default, pass `default` as its model, for example `--reviewer-model default`. The same value under `tasks.models` leaves that role on the host default.
 
 ```yaml
 tasks:

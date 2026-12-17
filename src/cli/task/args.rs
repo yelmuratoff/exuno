@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use crate::Error;
 use crate::task::host::Host;
-use crate::task::supervised::{LimitOverrides, ModelOverrides};
+use crate::task::state::{ExecutionModels, Role};
+use crate::task::supervised::LimitOverrides;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Parsed {
@@ -25,7 +26,7 @@ pub(super) enum Action {
     Status,
     Supervise {
         limits: LimitOverrides,
-        models: ModelOverrides,
+        models: ExecutionModels,
         host: String,
         cents: u32,
         launch: bool,
@@ -91,9 +92,6 @@ fn arity(name: &str) -> Arity {
         | "--max-restarts"
         | "--verify-timeout"
         | "--agent-timeout"
-        | "--builder-model"
-        | "--reviewer-model"
-        | "--final-review-model"
         | "--cwd"
         | "--slug"
         | "--verify"
@@ -105,6 +103,7 @@ fn arity(name: &str) -> Arity {
         | "--source"
         | "--session"
         | "--background-agents" => Arity::One,
+        name if Role::ALL.iter().any(|role| role.flag() == name) => Arity::One,
         _ => Arity::Flag,
     }
 }
@@ -190,11 +189,10 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                     verify_timeout: limit("--verify-timeout")?,
                     agent_timeout: limit("--agent-timeout")?,
                 };
-                let models = ModelOverrides {
-                    builder: take_one(&mut options, "--builder-model"),
-                    reviewer: take_one(&mut options, "--reviewer-model"),
-                    final_review: take_one(&mut options, "--final-review-model"),
-                };
+                let mut models = ExecutionModels::default();
+                for role in Role::ALL {
+                    models.set(role, take_one(&mut options, role.flag()));
+                }
                 reject_leftovers(command, &options, rest)?;
                 Action::Supervise {
                     limits,
@@ -661,7 +659,7 @@ mod tests {
             parsed.action,
             Action::Supervise {
                 limits: LimitOverrides::default(),
-                models: ModelOverrides {
+                models: ExecutionModels {
                     builder: Some("sonnet".to_owned()),
                     reviewer: None,
                     final_review: Some("opus".to_owned()),

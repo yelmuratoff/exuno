@@ -289,11 +289,10 @@ impl Job {
             self.data.calls = calls + 1;
             self.data.pending = true;
             self.save()?;
-            let models = self.data.models.clone().unwrap_or_default();
-            let model = match (review, state.phase) {
-                (false, _) => models.builder,
-                (true, Phase::Finalizing) => models.final_review,
-                (true, _) => models.reviewer,
+            let role = match (review, state.phase) {
+                (false, _) => Role::Builder,
+                (true, Phase::Finalizing) => Role::FinalReview,
+                (true, _) => Role::Reviewer,
             };
             let reply = child::run(child::Request {
                 cwd: &self.repo,
@@ -301,7 +300,7 @@ impl Job {
                 binary: &self.data.binary,
                 host: &self.data.host,
                 review,
-                model: model.as_deref(),
+                model: self.models.model(role),
                 prompt,
                 cents: cap,
                 timeout: self.limits.agent_timeout,
