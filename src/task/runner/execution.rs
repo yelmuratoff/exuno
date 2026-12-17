@@ -289,12 +289,19 @@ impl Job {
             self.data.calls = calls + 1;
             self.data.pending = true;
             self.save()?;
+            let models = self.data.models.clone().unwrap_or_default();
+            let model = match (review, state.phase) {
+                (false, _) => models.builder,
+                (true, Phase::Finalizing) => models.final_review,
+                (true, _) => models.reviewer,
+            };
             let reply = child::run(child::Request {
                 cwd: &self.repo,
                 pid_path: &self.file.with_extension("pid"),
                 binary: &self.data.binary,
                 host: &self.data.host,
                 review,
+                model: model.as_deref(),
                 prompt,
                 cents: cap,
                 timeout: self.limits.agent_timeout,

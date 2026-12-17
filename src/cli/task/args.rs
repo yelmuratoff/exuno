@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::Error;
 use crate::task::host::Host;
-use crate::task::supervised::LimitOverrides;
+use crate::task::supervised::{LimitOverrides, ModelOverrides};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Parsed {
@@ -25,6 +25,7 @@ pub(super) enum Action {
     Status,
     Supervise {
         limits: LimitOverrides,
+        models: ModelOverrides,
         host: String,
         cents: u32,
         launch: bool,
@@ -90,6 +91,9 @@ fn arity(name: &str) -> Arity {
         | "--max-restarts"
         | "--verify-timeout"
         | "--agent-timeout"
+        | "--builder-model"
+        | "--reviewer-model"
+        | "--final-review-model"
         | "--cwd"
         | "--slug"
         | "--verify"
@@ -186,9 +190,15 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                     verify_timeout: limit("--verify-timeout")?,
                     agent_timeout: limit("--agent-timeout")?,
                 };
+                let models = ModelOverrides {
+                    builder: take_one(&mut options, "--builder-model"),
+                    reviewer: take_one(&mut options, "--reviewer-model"),
+                    final_review: take_one(&mut options, "--final-review-model"),
+                };
                 reject_leftovers(command, &options, rest)?;
                 Action::Supervise {
                     limits,
+                    models,
                     host: host.ok_or_else(|| usage("supervise needs --host"))?,
                     cents: cents.ok_or_else(|| usage("supervise needs --budget-cents"))?,
                     launch,
@@ -631,6 +641,39 @@ mod tests {
         assert_eq!(
             refused(&["hook", "pre-push", "--source", "x"]),
             "unknown option for hook pre-push: --source"
+        );
+    }
+
+    #[test]
+    fn supervise_reads_a_model_for_each_role() {
+        let parsed = parse(&words(&[
+            "supervise",
+            "--host",
+            "claude",
+            "--budget-cents",
+            "500",
+            "--builder-model",
+            "sonnet",
+            "--final-review-model=opus",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.action,
+            Action::Supervise {
+                limits: LimitOverrides::default(),
+                models: ModelOverrides {
+                    builder: Some("sonnet".to_owned()),
+                    reviewer: None,
+                    final_review: Some("opus".to_owned()),
+                },
+                host: "claude".to_owned(),
+                cents: 500,
+                launch: false,
+            }
+        );
+        assert_eq!(
+            refused(&["run", "--builder-model", "sonnet"]),
+            "unknown option for run: --builder-model"
         );
     }
 

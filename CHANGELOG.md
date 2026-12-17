@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Models per task role**. Supervised runs sent every builder and reviewer call to the host's default model. `exuno task supervise` now takes `--builder-model`, `--reviewer-model` and `--final-review-model`, and `tasks.models` in `.ai/exuno.yaml` sets project defaults. The runner passes the name to `claude --model` or `codex exec --model`. A role without a model stays on the host default, so existing bundles and approvals are unchanged. The plan summary shows the models, and changing one needs a fresh plan approval. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/main/docs/guide/tasks.md#supervised-execution).
+
 ## 0.55.0
 
 ### Added

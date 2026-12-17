@@ -154,6 +154,47 @@ fn separate_builders_and_reviewers_finish_before_push() {
 }
 
 #[test]
+fn each_role_runs_on_its_approved_model_and_an_unset_role_on_the_host_default() {
+    let f = Fixture::with_limits(
+        "100",
+        false,
+        "### Task 1: Add one\n### Task 2: Add two\n",
+        &["--builder-model", "sonnet", "--reviewer-model", "haiku"],
+    );
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*"Scope: the complete branch"*) role=final result=APPROVED ;;
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *"Scope: task 1 only"*) role=build; echo one > one.txt ;;
+  *"Scope: task 2 only"*) role=build; echo two > two.txt ;;
+  *) exit 20 ;;
+esac
+echo "$role $*" >> "$HOME/calls""#,
+    );
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+    let models: Vec<_> = calls
+        .lines()
+        .map(|call| {
+            let (role, args) = call.split_once(' ').unwrap();
+            let model = args.split_once("--model ").map(|(_, rest)| rest);
+            (role, model)
+        })
+        .collect();
+    assert_eq!(
+        models,
+        [
+            ("build", Some("sonnet")),
+            ("review", Some("haiku")),
+            ("build", Some("sonnet")),
+            ("review", Some("haiku")),
+            ("final", None),
+        ]
+    );
+}
+
+#[test]
 fn over_budget_result_stops_without_another_dispatch() {
     let f = Fixture::new();
     f.stub(r#"echo '{"type":"result","subtype":"success","is_error":false,"session_id":"x","result":"ok","total_cost_usd":0.21}'

@@ -25,6 +25,7 @@ pub struct Request<'a> {
     pub binary: &'a Path,
     pub host: &'a str,
     pub review: bool,
+    pub model: Option<&'a str>,
     pub prompt: &'a str,
     pub cents: u32,
     pub timeout: u64,
@@ -36,7 +37,7 @@ pub fn run(request: Request<'_>) -> Result<Reply, Error> {
             "an agent needs a prompt and a positive timeout".into(),
         ));
     }
-    let mut cmd = command(request.binary, request.host, request.review, request.cents)?;
+    let mut cmd = command(&request)?;
     cmd.current_dir(request.cwd)
         .env("EXUNO_TASK_CHILD", "1")
         .env_remove("CLAUDE_CODE_SESSION_ID")
@@ -53,7 +54,15 @@ fn parse_output(bytes: &[u8], request: &Request<'_>) -> Result<Reply, Error> {
     }
 }
 
-fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Command, Error> {
+fn command(request: &Request<'_>) -> Result<Command, Error> {
+    let &Request {
+        binary,
+        host,
+        review,
+        model,
+        cents,
+        ..
+    } = request;
     let mut cmd = Command::new(binary);
     match host {
         "claude" if cents == 0 => {
@@ -81,6 +90,9 @@ fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Comman
                 "--max-budget-usd",
             ])
             .arg(format!("{}.{:02}", cents / 100, cents % 100));
+            if let Some(model) = model {
+                cmd.args(["--model", model]);
+            }
         }
         "codex" if cents != 0 => {
             return Err(Error::TaskUsage(
@@ -117,8 +129,11 @@ fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Comman
                 "web_search=\"disabled\"",
                 "-c",
                 "mcp_servers={}",
-                "-",
             ]);
+            if let Some(model) = model {
+                cmd.args(["--model", model]);
+            }
+            cmd.arg("-");
         }
         _ => {
             return Err(Error::TaskUsage(
@@ -379,6 +394,47 @@ fn codex_reply(bytes: &[u8]) -> Result<Reply, Error> {
 mod tests {
     use super::*;
 
+    fn command(binary: &Path, host: &str, review: bool, cents: u32) -> Result<Command, Error> {
+        modelled(binary, host, review, cents, None)
+    }
+
+    fn modelled(
+        binary: &Path,
+        host: &str,
+        review: bool,
+        cents: u32,
+        model: Option<&str>,
+    ) -> Result<Command, Error> {
+        super::command(&Request {
+            cwd: Path::new("."),
+            pid_path: Path::new("child.pid"),
+            binary,
+            host,
+            review,
+            model,
+            prompt: "work",
+            cents,
+            timeout: 1,
+        })
+    }
+
+    #[test]
+    fn a_role_model_reaches_the_host_and_an_unset_one_adds_no_option() {
+        let bin = Path::new("agent");
+        for (host, cents) in [("claude", 100), ("codex", 0)] {
+            let default = command(bin, host, false, cents).unwrap();
+            assert!(!default.get_args().any(|a| a == "--model"), "{host}");
+            let named = modelled(bin, host, true, cents, Some("sonnet")).unwrap();
+            let args: Vec<_> = named.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert!(
+                args.windows(2).any(|p| p == ["--model", "sonnet"]),
+                "{host}"
+            );
+        }
+        let codex = modelled(bin, "codex", false, 0, Some("sonnet")).unwrap();
+        assert_eq!(codex.get_args().last().unwrap(), "-");
+    }
+
     #[test]
     fn only_the_host_that_enforces_dollar_budgets_takes_a_positive_cap() {
         let bin = Path::new("agent");
@@ -516,6 +572,7 @@ mod tests {
             binary: Path::new("/bin/cat"),
             host: "claude",
             review: false,
+            model: None,
             prompt: &input,
             cents: 100,
             timeout: 1,

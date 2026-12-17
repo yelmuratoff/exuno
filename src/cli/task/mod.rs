@@ -26,7 +26,7 @@ pub const HELP: Help = Help {
     tagline: "carry a planned agent task across context resets",
     synopsis: &[
         "task init --slug <slug> --verify <command>",
-        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent] [limits]",
+        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent] [limits] [models]",
         "task run --bundle <dir>",
         "task recover",
         "task status",
@@ -94,6 +94,23 @@ pub const HELP: Help = Help {
                 (
                     "--agent-timeout <seconds>",
                     "Time per agent call (default 1200)",
+                ),
+            ],
+        },
+        Section {
+            title: "SUPERVISE MODELS",
+            entries: &[
+                (
+                    "--builder-model <name>",
+                    "Model for builders and fixers (default: the host's own)",
+                ),
+                (
+                    "--reviewer-model <name>",
+                    "Model for the reviewer of each task (default: the host's own)",
+                ),
+                (
+                    "--final-review-model <name>",
+                    "Model for the whole-branch review (default: the host's own)",
                 ),
             ],
         },
@@ -286,10 +303,20 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Help => unreachable!("run prints the help before it executes anything"),
         Action::Supervise {
             limits,
+            models,
             host,
             cents,
             launch,
-        } => task::supervised::enable(call, host, cents, launch, limits),
+        } => task::supervised::enable(
+            call,
+            task::supervised::Settings {
+                host,
+                cents,
+                launch,
+                limits,
+                models,
+            },
+        ),
         Action::ApprovePlan | Action::Run { .. } | Action::Recover => {
             unreachable!("run handles the process environment")
         }
