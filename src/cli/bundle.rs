@@ -675,11 +675,14 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn create(prefix: &str) -> Result<Self, Error> {
+        static CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}.{}.{nanos}", std::process::id()));
+        let seq = CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("{prefix}.{}.{nanos}.{seq}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| Error::io(&dir, e))?;
         let scratch = Self(dir);
         #[cfg(unix)]
@@ -2020,6 +2023,26 @@ mod tests {
         let scratch = Scratch::create("exuno-test").unwrap();
         let mode = std::fs::metadata(&scratch.0).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn scratch_directories_created_at_once_in_one_process_get_their_own_names() {
+        let threads = 16;
+        let start = std::sync::Barrier::new(threads);
+        let created: Vec<Result<Scratch, Error>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        Scratch::create("exuno-test-race")
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let dirs: Vec<PathBuf> = created.into_iter().map(|s| s.unwrap().0.clone()).collect();
+        let distinct: std::collections::BTreeSet<_> = dirs.iter().collect();
+        assert_eq!(distinct.len(), threads);
     }
 
     #[test]
