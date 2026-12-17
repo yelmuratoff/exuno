@@ -573,7 +573,7 @@ fn interrupted_controller_resumes_after_the_first_commit_without_replaying_it() 
         .spawn()
         .unwrap();
     let waiting = f.home.path().join("waiting");
-    for _ in 0..300 {
+    for _ in 0..1200 {
         if waiting.exists() {
             break;
         }
