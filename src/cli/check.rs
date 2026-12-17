@@ -197,7 +197,7 @@ pub fn check(root: &str, env: &Env) -> Result<Report, Error> {
         let dir = paths::parent(&index);
         let expected = crate::cli::memory::project_index_of(Path::new(&dir), &settings.index);
         match std::fs::read(&index) {
-            Ok(bytes) if bytes == expected.as_bytes() => {}
+            Ok(bytes) if crate::cli::memory::index_matches(&bytes, &expected) => {}
             Ok(_) => differences.push(format!("Files {rel} differ")),
             Err(_) => differences.push(format!("Missing: {rel}")),
         }

@@ -772,6 +772,27 @@ fn memory_check_holds_the_project_store_to_its_types_and_built_index() {
 }
 
 #[test]
+fn an_index_checked_out_with_crlf_line_endings_counts_as_built() {
+    let project = memory_project(&["claude"]);
+    let home = home(&project);
+    project.write(".ai/memory/plan.md", &note("project", "the plan"));
+    project.exuno().arg("sync").assert().success();
+    let crlf = project.read(INDEX).replace('\n', "\r\n");
+    project.write(INDEX, &crlf);
+
+    project.exuno().arg("check").assert().success();
+    let report = stdout(memory(&project, &home, &["check"]).success());
+    assert!(!report.contains("out of date"), "{report}");
+    project
+        .exuno()
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Rebuilding").not());
+    assert_eq!(project.read(INDEX), crlf);
+}
+
+#[test]
 fn doctor_counts_the_project_store_in_the_memory_section() {
     let project = memory_project(&["claude"]);
     let home = home(&project);

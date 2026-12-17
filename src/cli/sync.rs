@@ -800,7 +800,10 @@ fn rebuild_memory_index(s: &mut Session, run: &Run) -> Result<(), Stop> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(io(s, Error::io(&index, e))),
     };
-    if current.as_deref() == Some(text.as_bytes()) {
+    if current
+        .as_deref()
+        .is_some_and(|bytes| crate::cli::memory::index_matches(bytes, &text))
+    {
         return Ok(());
     }
     let shown = settings.index_path();

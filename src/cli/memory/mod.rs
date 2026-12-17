@@ -21,8 +21,8 @@ mod content;
 mod similar;
 mod store;
 
-pub(crate) use store::project_index_of;
 use store::{Note, Place, Spec, Store};
+pub(crate) use store::{index_matches, project_index_of};
 
 pub const HELP: Help = Help {
     command: "memory",

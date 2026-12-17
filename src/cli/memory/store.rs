@@ -328,6 +328,12 @@ pub fn project_index_of(dir: &Path, index: &str) -> String {
     project_index(&notes(&store, index))
 }
 
+/// Whether `bytes` read from disk is the `built` index, with LF line endings or
+/// the CRLF a Git for Windows checkout (`core.autocrlf`) gives it.
+pub fn index_matches(bytes: &[u8], built: &str) -> bool {
+    bytes == built.as_bytes() || String::from_utf8_lossy(bytes).replace("\r\n", "\n") == built
+}
+
 /// An index line for `note` from its frontmatter: its name, else its file
 /// stem, then its description when it has one.
 fn index_line(note: &Note) -> String {
@@ -361,7 +367,8 @@ pub fn findings(
     let mut found = Vec::new();
     let index_path = store.dir.join(&spec.index);
     if spec.project_store
-        && std::fs::read(&index_path).ok() != Some(project_index(notes).into_bytes())
+        && !std::fs::read(&index_path)
+            .is_ok_and(|bytes| index_matches(&bytes, &project_index(notes)))
     {
         found.push((
             index_path.clone(),
