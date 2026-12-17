@@ -129,7 +129,7 @@ fn guard_sends_a_project_note_from_claude_memory_to_the_project_store() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("add its line to .ai/memory/MEMORY.md"),
+        stderr.contains("run exuno sync, which lists it in .ai/memory/MEMORY.md"),
         "{stderr}"
     );
 }
