@@ -173,6 +173,8 @@ struct Record {
     #[serde(default)]
     fixes: u64,
     #[serde(default)]
+    calls_before_step: u64,
+    #[serde(default)]
     pending: bool,
     #[serde(default)]
     notified: bool,
@@ -477,6 +479,7 @@ impl Record {
             feedback: None,
             worker: None,
             fixes: 0,
+            calls_before_step: 0,
             pending: false,
             notified: false,
             sessions: vec![],

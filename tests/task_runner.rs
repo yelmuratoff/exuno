@@ -303,7 +303,8 @@ fn web_research_turned_on_while_blocked_reaches_only_later_builders() {
 }
 
 #[test]
-fn a_fixing_builder_learns_its_attempt_and_is_told_to_research_only_with_web_research() {
+fn a_fixing_builder_learns_its_attempt_and_its_reports_and_is_told_to_research_only_with_web_research()
+ {
     for web in [false, true] {
         let research: &[&str] = if web { &["--web-research", "on"] } else { &[] };
         let f = Fixture::with_limits(
@@ -314,7 +315,7 @@ fn a_fixing_builder_learns_its_attempt_and_is_told_to_research_only_with_web_res
         );
         f.stub(
             r#"case "$prompt" in
-  *"Independent reviewer."*"Scope: task 1 only"*)
+  *"Independent reviewer."*"Scope: task 2 only"*)
     if [ -e "$HOME/reviewed" ]; then result=APPROVED; else touch "$HOME/reviewed"; result='CHANGES\nRename nothing.'; fi ;;
   *"Independent reviewer."*) result=APPROVED ;;
   *"Scope: task 1 only"*) echo one > one.txt ;;
@@ -339,15 +340,17 @@ esac"#,
             .iter()
             .map(|p| p.contains("This is fix 1 of at most 15 for this scope."))
             .collect();
-        assert_eq!(fixes, [false, true, false], "{web}");
-        let attempts = format!("attempt-*.md files in {}", f.bundle.display());
-        assert!(builders[1].contains(&attempts), "{web}");
+        assert_eq!(fixes, [false, false, true], "{web}");
+        let attempts = format!("attempt-3.md to attempt-4.md in {},", f.bundle.display());
+        assert!(builders[2].contains(&attempts), "{web}");
+        let review = fs::read_to_string(f.bundle.join("attempt-4.md")).unwrap();
+        assert!(review.starts_with("CHANGES"), "{review}");
         assert!(
-            builders[1].contains("Feedback: CHANGES\nRename nothing."),
+            builders[2].contains("Feedback: CHANGES\nRename nothing."),
             "{web}"
         );
         assert_eq!(
-            builders[1].contains("research the failure on the web first"),
+            builders[2].contains("research the failure on the web first"),
             web
         );
         for prompt in &prompts {
