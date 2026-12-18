@@ -27,6 +27,7 @@ pub(super) enum Action {
     Supervise {
         limits: LimitOverrides,
         models: ExecutionModels,
+        web_research: Option<bool>,
         host: String,
         cents: u32,
         launch: bool,
@@ -92,6 +93,7 @@ fn arity(name: &str) -> Arity {
         | "--max-restarts"
         | "--verify-timeout"
         | "--agent-timeout"
+        | "--web-research"
         | "--cwd"
         | "--slug"
         | "--verify"
@@ -193,10 +195,17 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
                 for role in Role::ALL {
                     models.set(role, take_one(&mut options, role.flag()));
                 }
+                let web_research = match take_one(&mut options, "--web-research").as_deref() {
+                    None => None,
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    Some(_) => return Err(usage("--web-research requires on or off")),
+                };
                 reject_leftovers(command, &options, rest)?;
                 Action::Supervise {
                     limits,
                     models,
+                    web_research,
                     host: host.ok_or_else(|| usage("supervise needs --host"))?,
                     cents: cents.ok_or_else(|| usage("supervise needs --budget-cents"))?,
                     launch,
@@ -664,6 +673,7 @@ mod tests {
                     reviewer: None,
                     final_review: Some("opus".to_owned()),
                 },
+                web_research: None,
                 host: "claude".to_owned(),
                 cents: 500,
                 launch: false,
@@ -672,6 +682,43 @@ mod tests {
         assert_eq!(
             refused(&["run", "--builder-model", "sonnet"]),
             "unknown option for run: --builder-model"
+        );
+    }
+
+    #[test]
+    fn supervise_reads_web_research_as_on_or_off() {
+        let research = |value: &str| match parse(&words(&[
+            "supervise",
+            "--host",
+            "codex",
+            "--budget-cents",
+            "0",
+            "--web-research",
+            value,
+        ]))
+        .unwrap()
+        .action
+        {
+            Action::Supervise { web_research, .. } => web_research,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(research("on"), Some(true));
+        assert_eq!(research("off"), Some(false));
+        assert_eq!(
+            refused(&[
+                "supervise",
+                "--host",
+                "codex",
+                "--budget-cents",
+                "0",
+                "--web-research",
+                "yes"
+            ]),
+            "--web-research requires on or off"
+        );
+        assert_eq!(
+            refused(&["run", "--web-research", "on"]),
+            "unknown option for run: --web-research"
         );
     }
 

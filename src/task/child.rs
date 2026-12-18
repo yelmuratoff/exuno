@@ -26,6 +26,7 @@ pub struct Request<'a> {
     pub host: &'a str,
     pub review: bool,
     pub model: Option<&'a str>,
+    pub web: bool,
     pub prompt: &'a str,
     pub cents: u32,
     pub timeout: u64,
@@ -60,20 +61,25 @@ fn command(request: &Request<'_>) -> Result<Command, Error> {
         host,
         review,
         model,
+        web,
         cents,
         ..
     } = request;
+    let web = web && !review;
     let mut cmd = Command::new(binary);
     match host {
         "claude" if cents == 0 => {
             return Err(Error::TaskUsage("Claude requires a positive budget".into()));
         }
         "claude" => {
-            let tools = if review {
-                "Read,Grep,Glob"
-            } else {
-                "Read,Grep,Glob,Edit,Write"
+            let tools = match (review, web) {
+                (true, _) => "Read,Grep,Glob",
+                (false, false) => "Read,Grep,Glob,Edit,Write",
+                (false, true) => "Read,Grep,Glob,Edit,Write,WebSearch,WebFetch",
             };
+            if web {
+                cmd.args(["--allowedTools", "WebSearch,WebFetch"]);
+            }
             cmd.args([
                 "-p",
                 "--output-format",
@@ -126,7 +132,11 @@ fn command(request: &Request<'_>) -> Result<Command, Error> {
                 "-c",
                 "sandbox_workspace_write.network_access=false",
                 "-c",
-                "web_search=\"disabled\"",
+                if web {
+                    "web_search=\"live\""
+                } else {
+                    "web_search=\"disabled\""
+                },
                 "-c",
                 "mcp_servers={}",
             ]);
@@ -402,6 +412,7 @@ mod tests {
             host,
             review,
             model: None,
+            web: false,
             prompt: "work",
             cents,
             timeout: 1,
@@ -410,6 +421,52 @@ mod tests {
 
     fn command(host: &str, review: bool, cents: u32) -> Result<Command, Error> {
         super::command(&request(host, review, cents))
+    }
+
+    fn args(cmd: &Command) -> Vec<&str> {
+        cmd.get_args().map(|a| a.to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn web_research_reaches_a_builder_and_never_a_reviewer() {
+        for (host, cents) in [("claude", 100), ("codex", 0)] {
+            for review in [false, true] {
+                let cmd = super::command(&Request {
+                    web: true,
+                    ..request(host, review, cents)
+                })
+                .unwrap();
+                let online = args(&cmd);
+                let offline = command(host, review, cents).unwrap();
+                let offline = args(&offline);
+                if host == "claude" {
+                    let tools = |args: &[&str]| {
+                        args[args.iter().position(|a| *a == "--tools").unwrap() + 1].to_owned()
+                    };
+                    assert!(!tools(&offline).contains("Web"), "{host} {review}");
+                    assert_eq!(
+                        tools(&online).ends_with(",WebSearch,WebFetch"),
+                        !review,
+                        "{host} {review}"
+                    );
+                    assert_eq!(
+                        online
+                            .windows(2)
+                            .any(|p| p == ["--allowedTools", "WebSearch,WebFetch"]),
+                        !review,
+                        "{host} {review}"
+                    );
+                } else {
+                    assert!(offline.contains(&"web_search=\"disabled\""));
+                    let search = if review { "disabled" } else { "live" };
+                    assert!(
+                        online.contains(&format!("web_search=\"{search}\"").as_str()),
+                        "{review}"
+                    );
+                    assert!(online.contains(&"sandbox_workspace_write.network_access=false"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -570,6 +627,7 @@ mod tests {
             host: "claude",
             review: false,
             model: None,
+            web: false,
             prompt: &input,
             cents: 100,
             timeout: 1,

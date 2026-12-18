@@ -179,7 +179,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | Command | What it does |
 | --- | --- |
 | `task init --slug <slug> --verify <command>` | Creates a bundle with a starter `spec.md` and `plan.md`, and prints its path. The slug is lowercase letters, digits and single hyphens |
-| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent] [--max-calls N] [--max-fixes N] [--max-restarts N] [--verify-timeout SECONDS] [--agent-timeout SECONDS] [--builder-model NAME] [--reviewer-model NAME] [--final-review-model NAME]` | Sets the [execution limits](tasks.md#supervised-execution), the model for each role and the budget. Changes require plan approval |
+| `task supervise --bundle <dir> --host claude\|codex --budget-cents <n> [--launch-agent] [--max-calls N] [--max-fixes N] [--max-restarts N] [--verify-timeout SECONDS] [--agent-timeout SECONDS] [--builder-model NAME] [--reviewer-model NAME] [--final-review-model NAME] [--web-research on\|off]` | Sets the [execution limits](tasks.md#supervised-execution), the model for each role, builder web research and the budget. Changes require plan approval |
 | `task run --bundle <dir>` | Runs the approved plan on a clean feature branch. Uses the host and total budget set before plan approval. See [supervised execution](tasks.md#supervised-execution) |
 | `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |

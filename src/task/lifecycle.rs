@@ -647,6 +647,7 @@ mod tests {
             budget: 500,
             launch: false,
             branch: "feature".into(),
+            web_research: false,
         });
         state.tasks = approved_tasks(&state, PLAN, Some("spec")).unwrap();
         assert_eq!(state.tasks.len(), 2);

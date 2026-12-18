@@ -91,6 +91,8 @@ pub struct Settings {
     pub limits: LimitOverrides,
     /// The models to change; see `ExecutionModels::over`.
     pub models: ExecutionModels,
+    /// `None` keeps the previous setting, which starts disabled.
+    pub web_research: Option<bool>,
 }
 
 pub fn enable(call: &mut Call, settings: Settings) -> Result<Output, Error> {
@@ -100,9 +102,11 @@ pub fn enable(call: &mut Call, settings: Settings) -> Result<Output, Error> {
         launch,
         limits,
         models,
+        web_research,
     } = settings;
     let bundle = Bundle::resolve(call)?;
     let mut state = load_guarded(&bundle)?.into_ready()?;
+    let previous_research = state.execution.as_ref().is_some_and(|t| t.web_research);
     let (previous_limits, previous_models) = match &state.execution {
         Some(terms) => (
             terms.limits.unwrap_or_default(),
@@ -127,6 +131,7 @@ pub fn enable(call: &mut Call, settings: Settings) -> Result<Output, Error> {
         budget: cents,
         launch,
         branch: branch(&bundle)?,
+        web_research: web_research.unwrap_or(previous_research),
     };
     validate_terms(&terms)?;
     let from = state.phase;
@@ -148,10 +153,11 @@ pub fn enable(call: &mut Call, settings: Settings) -> Result<Output, Error> {
                 || terms.budget < previous.budget
                 || (terms.budget == previous.budget
                     && limits == previous_limits
-                    && terms.models == previous.models)
+                    && terms.models == previous.models
+                    && terms.web_research == previous.web_research)
             {
                 return Err(Error::TaskIllegalTransition(
-                    "use a higher budget, changed limits or changed models with the same host, launch setting and branch".into(),
+                    "use a higher budget, changed limits, models or web research with the same host, launch setting and branch".into(),
                 ));
             }
             state.blocked_from = None;
