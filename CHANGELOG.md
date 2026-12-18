@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.58.0
 
 ### Added
 
-- **`exuno task supervise --web-research on`** lets builders search the web. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/main/docs/guide/tasks.md#supervised-execution).
+- **`exuno task supervise --web-research on`** lets builders search the web. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/0.58.0/docs/guide/tasks.md#supervised-execution).
 
 ### Changed
 
