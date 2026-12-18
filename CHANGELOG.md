@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`exuno task supervise --web-research on`** lets builders search the web. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/main/docs/guide/tasks.md#supervised-execution).
+
+### Changed
+
+- **Supervised fixes** tell the builder which fix it is and where earlier attempt reports are.
+
 ## 0.57.0
 
 ### Breaking

@@ -26,7 +26,7 @@ pub const HELP: Help = Help {
     tagline: "carry a planned agent task across context resets",
     synopsis: &[
         "task init --slug <slug> --verify <command>",
-        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent] [limits] [models]",
+        "task supervise --bundle <dir> --host claude|codex --budget-cents <n> [--launch-agent] [limits] [models] [--web-research on|off]",
         "task run --bundle <dir>",
         "task recover",
         "task status",
@@ -49,7 +49,7 @@ pub const HELP: Help = Help {
     ],
     description: &[
         "Owns state.json in a .agent-work/<bundle>/ directory. A supervised\ntask enters finalizing after execution. Only a verified, independently\nreviewed branch can then enter awaiting_push_approval.",
-        "On a clean feature branch, set the host, budget and recovery with\nsupervise before submit-plan. Claude needs a positive cent allowance.\nCodex requires 0 and a subscription without a dollar cap. On macOS,\n--launch-agent enables the installed recovery service. After approval,\nrun uses the approved settings on every start.",
+        "On a clean feature branch, set the host, budget and recovery with\nsupervise before submit-plan. Claude needs a positive cent allowance.\nCodex requires 0 and a subscription without a dollar cap. On macOS,\n--launch-agent enables the installed recovery service. --web-research on\nlets builders search and read the web; reviewers stay offline. After\napproval, run uses the approved settings on every start.",
         "verify runs the bundle's verify command and exits with its status.\ndone needs a passing verify on the unchanged working tree. The hook\ncommands print text for a host hook and exit 0 whatever they find.",
         "hook claude and hook codex read the host's hook payload on stdin and\nprint that host's response JSON, or nothing. They exit 0 whatever the\npayload holds.",
     ],
@@ -304,6 +304,7 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Supervise {
             limits,
             models,
+            web_research,
             host,
             cents,
             launch,
@@ -315,6 +316,7 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
                 launch,
                 limits,
                 models,
+                web_research,
             },
         ),
         Action::ApprovePlan | Action::Run { .. } | Action::Recover => {

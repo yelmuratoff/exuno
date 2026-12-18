@@ -149,6 +149,8 @@ struct Record {
     limits: Option<ExecutionLimits>,
     #[serde(default)]
     models: Option<ExecutionModels>,
+    #[serde(default)]
+    web_research: bool,
     renewal: Option<String>,
     recover: bool,
     host: String,
@@ -171,6 +173,8 @@ struct Record {
     #[serde(default)]
     fixes: u64,
     #[serde(default)]
+    calls_before_step: u64,
+    #[serde(default)]
     pending: bool,
     #[serde(default)]
     notified: bool,
@@ -181,6 +185,7 @@ struct Record {
 struct Job {
     limits: ExecutionLimits,
     models: ExecutionModels,
+    web_research: bool,
     repo: PathBuf,
     bundle: Bundle,
     file: PathBuf,
@@ -268,6 +273,7 @@ impl Job {
         let mut job = Self {
             limits: terms.limits.unwrap_or_default(),
             models: terms.models.clone().unwrap_or_default(),
+            web_research: terms.web_research,
             repo,
             bundle,
             file,
@@ -397,6 +403,7 @@ impl Record {
             old_terms.budget = self.budget;
             old_terms.limits = self.limits;
             old_terms.models = self.models.clone();
+            old_terms.web_research = self.web_research;
             let plan =
                 fs::read_to_string(bundle.dir().join("plan.md")).map_err(Error::task_internal)?;
             let revised = lifecycle::supervised_hash(bundle, &old, &plan)? != self.approved.plan;
@@ -413,6 +420,7 @@ impl Record {
             self.budget = terms.budget;
             self.limits = terms.limits;
             self.models = terms.models.clone();
+            self.web_research = terms.web_research;
             self.approved = approved;
             if revised {
                 self.task = None;
@@ -457,6 +465,7 @@ impl Record {
             budget: terms.budget,
             limits: terms.limits,
             models: terms.models.clone(),
+            web_research: terms.web_research,
             remaining: terms.budget,
             debt: 0,
             head: base.clone(),
@@ -470,6 +479,7 @@ impl Record {
             feedback: None,
             worker: None,
             fixes: 0,
+            calls_before_step: 0,
             pending: false,
             notified: false,
             sessions: vec![],

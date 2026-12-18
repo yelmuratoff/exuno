@@ -3463,6 +3463,36 @@ fn role_models_come_from_the_project_and_flags_and_bind_approval() {
 }
 
 #[test]
+fn web_research_starts_off_binds_approval_and_keeps_its_setting_until_changed() {
+    let repo = temp_repo();
+    repo.git(&["switch", "-c", "feature"]);
+    let dir = bundle(&repo, "web-research");
+    fs::write(dir.join("plan.md"), THREE).unwrap();
+    let supervise = |extra: &[&str]| {
+        let mut args = SUPERVISE.to_vec();
+        args.extend(extra);
+        run(&dir, &args)
+    };
+    let path = dir.join("state.json");
+    assert!(supervise(&[]).status.success());
+    assert!(read_json(&path)["execution"].get("web_research").is_none());
+    assert!(stdout(&run(&dir, &["submit-plan"])).contains("Builder web research disabled."));
+    assert!(supervise(&["--web-research", "on"]).status.success());
+    assert_eq!(read_json(&path)["execution"]["web_research"], true);
+    assert!(stdout(&run(&dir, &["resume-context"])).contains("Builder web research enabled."));
+    assert!(run(&dir, &["approve", "plan"]).status.success());
+    assert!(run(&dir, &["block", "--reason", "stuck"]).status.success());
+    let unchanged = supervise(&[]);
+    assert_eq!(unchanged.status.code(), Some(3));
+    assert!(stderr(&unchanged).contains("models or web research"));
+    assert_eq!(read_json(&path)["execution"]["web_research"], true);
+    assert!(supervise(&["--web-research", "off"]).status.success());
+    let state = read_json(&path);
+    assert_eq!(state["phase"], "awaiting_plan_approval");
+    assert!(state["execution"].get("web_research").is_none());
+}
+
+#[test]
 fn custom_limits_bind_approval_and_control_capacity() {
     let repo = temp_repo();
     repo.git(&["switch", "-c", "feature"]);

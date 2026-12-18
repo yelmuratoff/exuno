@@ -202,6 +202,9 @@ pub struct ExecutionTerms {
     pub limits: Option<ExecutionLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ExecutionModels>,
+    /// Whether the builder may search and read the web.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_research: bool,
 }
 
 impl ExecutionTerms {
@@ -212,6 +215,11 @@ impl ExecutionTerms {
             format!("{} cents total", self.budget)
         };
         let recovery = if self.launch { "enabled" } else { "disabled" };
+        let research = if self.web_research {
+            "enabled"
+        } else {
+            "disabled"
+        };
         let limits = self.limits.unwrap_or_default();
         let chosen = self.models.clone().unwrap_or_default();
         let models = Role::ALL
@@ -224,7 +232,7 @@ impl ExecutionTerms {
             })
             .join(", ");
         format!(
-            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}. {} calls total, {} fixes and {} restarts per step, verification {}s, agent {}s. Models: {models}",
+            "{} on branch {} with {budget}, LaunchAgent recovery {recovery}. {} calls total, {} fixes and {} restarts per step, verification {}s, agent {}s. Models: {models}. Builder web research {research}.",
             self.host,
             self.branch,
             limits.max_calls,

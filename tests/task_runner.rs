@@ -262,6 +262,112 @@ fn a_reapproved_model_reaches_later_calls_without_replaying_a_finished_task() {
 }
 
 #[test]
+fn web_research_turned_on_while_blocked_reaches_only_later_builders() {
+    let f = Fixture::with_plan("100", false, "### Task 1: Add one\n### Task 2: Add two\n");
+    let stub = |second: &str| f.stub_logging_calls(second);
+    stub("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let calls = f.home.path().join("calls");
+    let offline = fs::read_to_string(&calls).unwrap();
+    assert!(!offline.contains("Web"), "{offline}");
+    fs::remove_file(&calls).unwrap();
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "100"])
+        .args(["--web-research", "on"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().failure();
+    let spent = fs::read_to_string(&calls).unwrap();
+    assert_eq!(spent.lines().count(), 1, "{spent}");
+    assert!(
+        spent.starts_with("build2 --allowedTools WebSearch,WebFetch "),
+        "{spent}"
+    );
+    assert!(spent.contains("Edit,Write,WebSearch,WebFetch"), "{spent}");
+    fs::remove_file(&calls).unwrap();
+    f.cmd().arg("resume").assert().success();
+    stub("echo two > two.txt");
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let later = fs::read_to_string(&calls).unwrap();
+    let roles: Vec<_> = later
+        .lines()
+        .map(|call| (call.split_once(' ').unwrap().0, call.contains("Web")))
+        .collect();
+    assert_eq!(
+        roles,
+        [("build2", true), ("review", false), ("review", false)]
+    );
+}
+
+#[test]
+fn a_fixing_builder_learns_its_attempt_and_its_reports_and_is_told_to_research_only_with_web_research()
+ {
+    for web in [false, true] {
+        let research: &[&str] = if web { &["--web-research", "on"] } else { &[] };
+        let f = Fixture::with_limits(
+            "100",
+            false,
+            "### Task 1: Add one\n### Task 2: Add two\n",
+            research,
+        );
+        f.stub(
+            r#"case "$prompt" in
+  *"Independent reviewer."*"Scope: task 2 only"*)
+    if [ -e "$HOME/reviewed" ]; then result=APPROVED; else touch "$HOME/reviewed"; result='CHANGES\nRename nothing.'; fi ;;
+  *"Independent reviewer."*) result=APPROVED ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *"Scope: task 2 only"*) echo two > two.txt ;;
+  *) exit 20 ;;
+esac"#,
+        );
+        f.run().assert().success();
+        let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+        let prompts: Vec<_> = job["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| f.prompt(session))
+            .collect();
+        let builders: Vec<_> = prompts
+            .iter()
+            .filter(|p| !p.starts_with("Independent reviewer."))
+            .collect();
+        assert_eq!(builders.len(), 3, "{web}");
+        let fixes: Vec<_> = builders
+            .iter()
+            .map(|p| p.contains("This is fix 1 of at most 15 for this scope."))
+            .collect();
+        assert_eq!(fixes, [false, false, true], "{web}");
+        let attempts = format!("attempt-3.md to attempt-4.md in {},", f.bundle.display());
+        assert!(builders[2].contains(&attempts), "{web}");
+        let review = fs::read_to_string(f.bundle.join("attempt-4.md")).unwrap();
+        assert!(review.starts_with("CHANGES"), "{review}");
+        assert!(
+            builders[2].contains("Feedback: CHANGES\nRename nothing."),
+            "{web}"
+        );
+        assert_eq!(
+            builders[2].contains("research the failure on the web first"),
+            web
+        );
+        for prompt in &prompts {
+            let builder = !prompt.starts_with("Independent reviewer.");
+            assert_eq!(
+                prompt.contains("Web search is available."),
+                web && builder,
+                "{web}"
+            );
+            if !builder {
+                assert!(!prompt.contains("This is fix"), "{web}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_run_registered_before_role_models_takes_a_model_without_losing_its_progress() {
     let f = Fixture::with_plan("100", false, "### Task 1: Add one\n### Task 2: Add two\n");
     f.stub_logging_calls("exit 1");
