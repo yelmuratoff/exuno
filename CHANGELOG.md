@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Built-in `exuno` skill:** the `Stop` hook guidance no longer says Claude Code always ends the turn after 8 blocks. The count resets on every tool call, so the hook must cap its own retries, and a failing check has to exit 2, not 1.
+
 ## 0.58.0
 
 ### Added
