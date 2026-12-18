@@ -35,7 +35,7 @@ Claude Code's hook events (mechanics are per-tool — each receives the tool-cal
 - **`SessionStart`** — runs once when a session begins, off the agent's turn. Use for one-time setup that shouldn't cost the agent context or steps: building or refreshing a code index, warming a cache, fetching the active ticket. A ~15–20s index build belongs here, not in a rule asking the agent to index itself.
 - **`PreToolUse`** — runs before a tool call; **exit code 2 blocks the call** and sends the script's stderr back to the agent as feedback. Use to forbid an action (e.g. block a write to a protected path).
 - **`PostToolUse`** — runs after a tool call; pipe the edited file through the formatter/analyzer/test command and feed failures back. This closes the verify loop _deterministically_ instead of trusting the agent to self-check.
-- **`Stop`** — blocks the turn from ending until a check passes (Claude Code ends the turn anyway after 8 consecutive blocks, so the check must be able to converge).
+- **`Stop`** — blocks the turn from ending until a check passes. Exit 2 sends the script's stderr back to the agent. Exit 1 or any other code is a non-blocking error and the agent stops, so turn a test runner's failing exit 1 into exit 2. Claude Code overrides the block after 8 consecutive continuations, but that count resets whenever the agent calls a tool, so a check the agent keeps working on can loop: count attempts in the hook and let the turn end after a few. With blank stdout and `No such file` in stderr, Claude Code treats the script as missing, so echo a line to stdout before exiting 2.
 
 ## Guarding the generated files
 
