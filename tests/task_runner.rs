@@ -32,20 +32,17 @@ impl Fixture {
     }
 
     fn with_limits(budget: &str, launch: bool, plan: &str, limits: &[&str]) -> Self {
+        Self::with_verify(budget, launch, plan, limits, "git diff --check")
+    }
+
+    fn with_verify(budget: &str, launch: bool, plan: &str, limits: &[&str], verify: &str) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
         let home = tempfile::tempdir().unwrap();
         let init = repo
             .exuno()
-            .args([
-                "task",
-                "init",
-                "--slug",
-                "pair",
-                "--verify",
-                "git diff --check",
-            ])
+            .args(["task", "init", "--slug", "pair", "--verify", verify])
             .assert()
             .success();
         let bundle = PathBuf::from(String::from_utf8_lossy(&init.get_output().stdout).trim());
@@ -552,6 +549,179 @@ fn repeated_empty_builds_stop_after_fifteen_fixes() {
     assert_eq!(job["fixes"], 15);
     assert_eq!(job["calls"], 16);
     assert_eq!(f.state()["phase"], "blocked");
+}
+
+const REJECT_BAD: &str =
+    r#"if [ -e bad.txt ]; then echo "error: bad.txt holds $(cat bad.txt)"; exit 3; fi"#;
+
+/// Logs each call as `<role> <arguments>`; the builder writes `$builds` into bad.txt.
+fn stub_bad_builds(f: &Fixture, builds: &str) {
+    f.stub(&format!(
+        r#"case "$prompt" in
+  *"Independent reviewer."*) role=review result=APPROVED ;;
+  *) role=build; n=$(ls "$HOME"/prompt-* | wc -l); echo {builds} > bad.txt ;;
+esac
+echo "$role $*" >> "$HOME/calls""#
+    ));
+}
+
+#[test]
+fn the_same_verification_failure_stops_the_step_and_escalates_the_builder_first() {
+    let f = Fixture::with_verify(
+        "100",
+        false,
+        "### Task 1: One\n",
+        &["--builder-model", "sonnet", "--final-review-model", "opus"],
+        REJECT_BAD,
+    );
+    stub_bad_builds(&f, "attempt-$n");
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains(
+            "verification failed the same way 3 times in a row (error: bad.txt holds attempt-"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(f.state()["phase"], "blocked");
+    let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+    let models: Vec<_> = calls
+        .lines()
+        .map(|call| call.split_once("--model ").map(|(_, model)| model))
+        .collect();
+    assert_eq!(
+        models,
+        [Some("sonnet"), Some("sonnet"), Some("opus")],
+        "{calls}"
+    );
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    let last = f.prompt(job["sessions"].as_array().unwrap().last().unwrap());
+    assert!(last.contains("Verification failed the same way after the last fix"));
+
+    f.cmd().arg("resume").assert().success();
+    f.run().assert().failure();
+    let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 4, "{calls}");
+    assert!(
+        calls.lines().last().unwrap().ends_with("--model opus"),
+        "{calls}"
+    );
+    assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn changing_failures_run_to_the_fix_limit_and_escalate_from_the_fourth_fix() {
+    let f = Fixture::with_verify(
+        "100",
+        false,
+        "### Task 1: One\n",
+        &[
+            "--builder-model",
+            "sonnet",
+            "--final-review-model",
+            "opus",
+            "--max-fixes",
+            "5",
+        ],
+        REJECT_BAD,
+    );
+    stub_bad_builds(&f, "$(printf 'x%.0s' $(seq 1 $n))");
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(stderr.contains("still failing after 5 fixes"), "{stderr}");
+    let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
+    let models: Vec<_> = calls
+        .lines()
+        .map(|call| call.split_once("--model ").map(|(_, model)| model))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("opus"),
+            Some("opus")
+        ],
+        "{calls}"
+    );
+}
+
+#[test]
+fn findings_that_hit_the_fix_limit_are_kept_for_the_next_review() {
+    let f = Fixture::with_limits("100", false, "### Task 1: Add one\n", &["--max-fixes", "1"]);
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*)
+    if [ -e "$HOME/reviewed" ]; then result='CHANGES\nSecond finding.'; else touch "$HOME/reviewed"; result='CHANGES\nFirst finding.'; fi ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *) exit 20 ;;
+esac"#,
+    );
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(stderr.contains("still failing after 1 fixes"), "{stderr}");
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["findings"], "CHANGES\nSecond finding.");
+}
+
+#[test]
+fn a_builder_that_reports_blocked_stops_the_run_without_another_call() {
+    let f = Fixture::new();
+    f.stub(
+        r#"case "$prompt" in
+  *"Scope: task 1 only"*) echo one > one.txt; result='BLOCKED\nVision is unavailable in the sandbox' ;;
+  *) exit 20 ;;
+esac"#,
+    );
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains("the builder reported a blocker: Vision is unavailable in the sandbox"),
+        "{stderr}"
+    );
+    assert_eq!(f.state()["phase"], "blocked");
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["calls"], 1);
+}
+
+#[test]
+fn a_re_review_checks_the_earlier_findings_instead_of_starting_over() {
+    let f = Fixture::with_plan("100", false, "### Task 1: Add one\n");
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*)
+    if [ -e "$HOME/reviewed" ]; then result=APPROVED; else touch "$HOME/reviewed"; result='CHANGES\nName the file two.'; fi ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *) exit 20 ;;
+esac"#,
+    );
+    f.run().assert().success();
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    let reviews: Vec<_> = job["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| f.prompt(s))
+        .filter(|p| p.starts_with("Independent reviewer.") && p.contains("Scope: task 1 only"))
+        .collect();
+    assert_eq!(reviews.len(), 2);
+    assert!(!reviews[0].contains("This is a re-review"));
+    assert!(
+        reviews[1]
+            .contains("This is a re-review after fixes. Earlier findings for this scope:\nCHANGES\nName the file two.\n"),
+        "{}",
+        reviews[1]
+    );
+    let finals: Vec<_> = job["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| f.prompt(s))
+        .filter(|p| p.contains("Scope: the complete branch"))
+        .collect();
+    assert!(finals.iter().all(|p| !p.contains("This is a re-review")));
 }
 
 #[test]

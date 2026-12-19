@@ -1,5 +1,12 @@
 use super::*;
 
+const REPEAT_LIMIT: u64 = 2;
+const ESCALATE_AFTER_FIXES: u64 = 3;
+const EXCERPT_CHARS: usize = 300;
+const TIME_UNITS: [&str; 11] = [
+    "ms", "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minutes", "h",
+];
+
 impl Job {
     pub(super) fn execute(&mut self, call: &mut Call) -> Result<Output, Error> {
         self.check_interrupted()?;
@@ -37,6 +44,9 @@ impl Job {
                 self.data.calls_before_step = self.data.calls;
                 self.data.restarts = 0;
                 self.data.feedback = None;
+                self.data.findings = None;
+                self.data.failure = None;
+                self.data.repeats = 0;
                 self.data.stage = if finalizing {
                     Stage::Verify
                 } else {
@@ -60,7 +70,12 @@ impl Job {
             }
             if self.data.stage == Stage::Build {
                 let prompt = self.prompt(&state, id, false)?;
-                self.dispatch(&state, false, &prompt)?;
+                let reply = self.dispatch(&state, false, &prompt)?;
+                if let Some(reason) = blocker(&reply.text) {
+                    return Err(Error::task_internal(format!(
+                        "the builder reported a blocker: {reason}"
+                    )));
+                }
                 continue;
             }
             if !finalizing && changes(&self.repo)?.is_empty() {
@@ -80,12 +95,23 @@ impl Job {
             self.data.pending = false;
             self.save()?;
             let verified = verified?;
+            let failure = (verified.code != 0)
+                .then(|| verified.data["log"].as_str())
+                .flatten()
+                .and_then(|log| failure_signature(&self.bundle.dir().join(log)));
+            let repeated = self.note_failure(failure);
             if verified.code != 0 {
                 self.fix(&format!(
                     "Verification failed. Read the log in {}. {}",
                     self.bundle.dir().display(),
                     verified.text
                 ))?;
+                if let Some(excerpt) = repeated {
+                    return Err(Error::task_internal(format!(
+                        "verification failed the same way {} times in a row ({excerpt}); research the cause and change the approach or the task before resuming",
+                        self.data.repeats + 1
+                    )));
+                }
                 continue;
             }
             if finalizing && !changes(&self.repo)?.is_empty() {
@@ -103,6 +129,7 @@ impl Job {
     fn fix(&mut self, feedback: &str) -> Result<(), Error> {
         let count = self.data.fixes;
         if count >= self.limits.max_fixes {
+            self.save()?;
             return Err(Error::task_internal(format!(
                 "review or verification still failing after {} fixes",
                 self.limits.max_fixes
@@ -112,6 +139,25 @@ impl Job {
         self.data.stage = Stage::Build;
         self.data.feedback = Some(feedback.to_owned());
         self.save()
+    }
+
+    fn note_failure(&mut self, failure: Option<(String, String)>) -> Option<String> {
+        let Some((signature, excerpt)) = failure else {
+            self.data.failure = None;
+            self.data.repeats = 0;
+            return None;
+        };
+        if self.data.failure.as_ref() == Some(&signature) {
+            self.data.repeats += 1;
+        } else {
+            self.data.failure = Some(signature);
+            self.data.repeats = 0;
+        }
+        (self.data.repeats >= REPEAT_LIMIT).then_some(excerpt)
+    }
+
+    fn escalated(&self) -> bool {
+        self.data.fixes > ESCALATE_AFTER_FIXES || self.data.repeats > 0
     }
 
     fn review(&mut self, call: &mut Call, id: &str) -> Result<(), Error> {
@@ -128,6 +174,7 @@ impl Job {
         }
         let verdict = result.text.trim();
         if verdict.lines().next() == Some("CHANGES") {
+            self.data.findings = Some(verdict.to_owned());
             return self.fix(verdict);
         }
         let files = self.review_paths(id)?;
@@ -182,9 +229,15 @@ impl Job {
             plan
         };
         let role = if review {
-            "Independent reviewer. Read only. Inspect every changed file and the diff for requirements, bugs, regressions and missing tests. If correct, start with the exact line APPROVED. On a separate line write Evidence: <changed path> — <specific observation about the behavior you checked>. Cite a literal repository-relative path from the review list, without quotes. HEAD denotes an empty net diff. Otherwise start with the exact line CHANGES and give actionable findings below it."
+            let base = "Independent reviewer. Read only. Inspect every changed file and the diff for requirements, bugs, regressions and missing tests. If correct, start with the exact line APPROVED. On a separate line write Evidence: <changed path> — <specific observation about the behavior you checked>. Cite a literal repository-relative path from the review list, without quotes. HEAD denotes an empty net diff. Otherwise start with the exact line CHANGES and give actionable findings below it.";
+            match &self.data.findings {
+                Some(findings) => format!(
+                    "{base}\nThis is a re-review after fixes. Earlier findings for this scope:\n{findings}\nApprove when each earlier finding is resolved and the fixes introduced no regression. Raise a new finding only for a regression the fixes introduced or for a defect that breaks the acceptance criteria of the spec or of this scope."
+                ),
+                None => base.to_owned(),
+            }
         } else {
-            "Implement only the assigned task or requested fixes. Edit files directly. Leave changes unstaged and uncommitted. The controller runs verification. Report the changed paths and remaining concerns."
+            "Implement only the assigned task or requested fixes. Edit files directly. Leave changes unstaged and uncommitted. The controller runs verification. Report the changed paths and remaining concerns. When the work cannot be finished by changing the repository, because the environment lacks a tool, permission or service or the plan contradicts the code, start the report with the exact line BLOCKED, then give the reason and its evidence.".to_owned()
         };
         let scope = if id == "final" {
             "the complete branch against the approved plan".to_owned()
@@ -226,21 +279,28 @@ impl Job {
         } else {
             ""
         };
+        let look_up = if web {
+            ", and research the failure on the web first"
+        } else {
+            ""
+        };
         let attempt = if review || self.data.fixes == 0 {
             String::new()
         } else {
+            let repeated = if self.data.repeats > 0 {
+                format!(
+                    "Verification failed the same way after the last fix, so that approach did not work. Find the cause before you edit{look_up}. Report BLOCKED when the cause lies outside the repository.\n"
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "This is fix {} of at most {} for this scope. Read the builder and reviewer reports of the earlier calls for this scope, attempt-{}.md to attempt-{}.md in {}, before you edit; some numbers may have no report. If the feedback repeats an earlier failure, change the approach instead of repeating it{}.\n",
+                "This is fix {} of at most {} for this scope. Read the builder and reviewer reports of the earlier calls for this scope, attempt-{}.md to attempt-{}.md in {}, before you edit; some numbers may have no report. If the feedback repeats an earlier failure, change the approach instead of repeating it{look_up}.\n{repeated}",
                 self.data.fixes,
                 self.limits.max_fixes,
                 self.data.calls_before_step + 1,
                 self.data.calls,
                 dir.display(),
-                if web {
-                    ", and research the failure on the web first"
-                } else {
-                    ""
-                }
             )
         };
         let feedback = self.data.feedback.as_deref().unwrap_or("");
@@ -318,13 +378,18 @@ impl Job {
                 (true, Phase::Finalizing) => Role::FinalReview,
                 (true, _) => Role::Reviewer,
             };
+            let model = if role == Role::Builder && self.escalated() {
+                self.models.model(Role::FinalReview)
+            } else {
+                self.models.model(role)
+            };
             let reply = child::run(child::Request {
                 cwd: &self.repo,
                 pid_path: &self.file.with_extension("pid"),
                 binary: &self.data.binary,
                 host: &self.data.host,
                 review,
-                model: self.models.model(role),
+                model,
                 web: self.web_research,
                 prompt,
                 cents: cap,
@@ -392,6 +457,93 @@ fn has_evidence(verdict: &str, files: &[PathBuf]) -> bool {
         })
 }
 
+fn blocker(report: &str) -> Option<String> {
+    let mut lines = report.lines().map(str::trim).filter(|l| !l.is_empty());
+    let rest = lines.next()?.strip_prefix("BLOCKED")?;
+    if !(rest.is_empty() || rest.starts_with([':', '-', '—', '.', ' ', '\t'])) {
+        return None;
+    }
+    let rest = rest
+        .trim_start_matches([':', '-', '—', '.', ' ', '\t'])
+        .trim();
+    let reason = if rest.is_empty() {
+        lines.next().unwrap_or("no reason given")
+    } else {
+        rest
+    };
+    Some(excerpt(reason))
+}
+
+fn failure_signature(log: &Path) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(&fs::read(log).ok()?).into_owned();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut chosen: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| {
+            let lower = l.to_ascii_lowercase();
+            lower.contains("error") || lower.contains("fail")
+        })
+        .collect();
+    if chosen.is_empty() {
+        chosen = lines[lines.len().saturating_sub(20)..].to_vec();
+    }
+    let first = excerpt(chosen.first()?);
+    let mut normalized: Vec<String> = chosen.iter().map(|l| without_volatile_numbers(l)).collect();
+    normalized.sort();
+    Some((sha256_hex(normalized.join("\n").as_bytes()), first))
+}
+
+fn without_volatile_numbers(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let free =
+        |c: Option<&char>| c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '[' | ']')));
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len()
+            && (chars[i].is_ascii_digit()
+                || (chars[i] == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)))
+        {
+            i += 1;
+        }
+        let unit: String = chars[i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let standalone = free(start.checked_sub(1).and_then(|j| chars.get(j)))
+            && (free(chars.get(i)) || TIME_UNITS.contains(&unit.as_str()));
+        if standalone {
+            out.push('#');
+        } else {
+            out.extend(&chars[start..i]);
+        }
+    }
+    out
+}
+
+fn excerpt(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() <= EXCERPT_CHARS {
+        return flat;
+    }
+    let cut: String = flat.chars().take(EXCERPT_CHARS).collect();
+    format!("{cut}...")
+}
+
 pub(super) fn ensure_exited(path: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     if path.is_file() {
@@ -447,6 +599,79 @@ mod tests {
             ensure_exited(&path),
             Err(Error::TaskLockBusy { .. })
         ));
+    }
+
+    #[test]
+    fn a_report_that_opens_with_blocked_carries_its_reason() {
+        assert_eq!(
+            blocker("BLOCKED: Vision is unavailable in the sandbox\nlog: x").as_deref(),
+            Some("Vision is unavailable in the sandbox")
+        );
+        assert_eq!(
+            blocker("\nBLOCKED\nxcodebuild is missing").as_deref(),
+            Some("xcodebuild is missing")
+        );
+        assert_eq!(blocker("BLOCKED").as_deref(), Some("no reason given"));
+        assert_eq!(
+            blocker("BLOCKED.\nThe simulator is missing").as_deref(),
+            Some("The simulator is missing")
+        );
+        for report in [
+            "Done. BLOCKED nothing",
+            "BLOCKEDNESS fixed",
+            "BLOCKED_ON_X waiting",
+            "Changed a.rs",
+        ] {
+            assert_eq!(blocker(report), None, "{report}");
+        }
+        let long = format!("BLOCKED {}", "x".repeat(400));
+        assert_eq!(blocker(&long).unwrap().chars().count(), EXCERPT_CHARS + 3);
+    }
+
+    #[test]
+    fn failures_that_differ_only_in_locations_times_and_counts_share_a_signature() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = |name: &str, text: &str| {
+            let path = temp.path().join(name);
+            fs::write(&path, text).unwrap();
+            failure_signature(&path).unwrap()
+        };
+        let first = log(
+            "a.log",
+            "Test Suite started at 10:01\nerror: CanvasProbeTests.swift:41 unavailable\nTest Suite failed at 2026-12-13 10:01:02.123\nExecuted 503 tests, 1 failure in 12.3s\n",
+        );
+        let again = log(
+            "b.log",
+            "Test Suite started at 11:52\nerror: CanvasProbeTests.swift:44 unavailable\nTest Suite failed at 2026-12-14 11:52:40.007\nExecuted 504 tests, 1 failure in 9.8s\n",
+        );
+        let other = log(
+            "c.log",
+            "error: PresetTests.swift:9 expected two presets\nExecuted 504 tests, 1 failure\n",
+        );
+        assert_eq!(first.0, again.0);
+        assert_ne!(first.0, other.0);
+        let pairs = [
+            ("FAILED test_parse[1]\n", "FAILED test_parse[2]\n"),
+            (
+                "error: ParserV1Tests failed\n",
+                "error: ParserV2Tests failed\n",
+            ),
+            ("error: test_case_2 failed\n", "error: test_case_3 failed\n"),
+            (
+                "error: unused value\nerror: unused value\nerror: unused value\n",
+                "error: unused value\nerror: unused value\n",
+            ),
+        ];
+        for (index, (before, after)) in pairs.iter().enumerate() {
+            let before = log(&format!("p{index}.log"), before);
+            let after = log(&format!("q{index}.log"), after);
+            assert_ne!(before.0, after.0, "{}", before.1);
+        }
+        assert_eq!(first.1, "error: CanvasProbeTests.swift:41 unavailable");
+        let quiet = log("d.log", "trailing whitespace in one.txt\n");
+        assert_eq!(quiet.1, "trailing whitespace in one.txt");
+        fs::write(temp.path().join("e.log"), "\n\n").unwrap();
+        assert!(failure_signature(&temp.path().join("e.log")).is_none());
     }
 
     #[test]

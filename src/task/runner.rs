@@ -180,6 +180,12 @@ struct Record {
     notified: bool,
     #[serde(default)]
     sessions: Vec<String>,
+    #[serde(default)]
+    findings: Option<String>,
+    #[serde(default)]
+    failure: Option<String>,
+    #[serde(default)]
+    repeats: u64,
 }
 
 struct Job {
@@ -483,6 +489,9 @@ impl Record {
             pending: false,
             notified: false,
             sessions: vec![],
+            findings: None,
+            failure: None,
+            repeats: 0,
         })
     }
 }
