@@ -36,6 +36,14 @@ impl Fixture {
     }
 
     fn with_verify(budget: &str, launch: bool, plan: &str, limits: &[&str], verify: &str) -> Self {
+        let fixture = Self::supervised(budget, launch, plan, limits, verify);
+        for args in [&["submit-plan"][..], &["approve", "plan"]] {
+            fixture.cmd().args(args).assert().success();
+        }
+        fixture
+    }
+
+    fn supervised(budget: &str, launch: bool, plan: &str, limits: &[&str], verify: &str) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
@@ -63,10 +71,34 @@ esac"#,
             setup.arg("--launch-agent");
         }
         setup.assert().success();
-        for args in [&["submit-plan"][..], &["approve", "plan"]] {
-            fixture.cmd().args(args).assert().success();
-        }
         fixture
+    }
+
+    /// Installs a commit-msg hook that refuses a subject longer than `max` characters.
+    fn limit_subjects(&self, max: usize) {
+        self.commit_msg_hook(&format!(
+            "if [ ${{#subject}} -gt {max} ]; then\n  echo \"commit-msg: the subject has ${{#subject}} characters\" >&2\n  exit 1\nfi"
+        ));
+    }
+
+    /// Installs a commit-msg hook that runs `body` with the message's first line in `$subject`.
+    fn commit_msg_hook(&self, body: &str) {
+        let hook = self.repo.join(".git/hooks/commit-msg");
+        fs::write(
+            &hook,
+            format!("#!/bin/sh\nsubject=$(head -n 1 \"$1\")\n{body}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn scratch_left(&self) -> bool {
+        fs::read_dir(&self.bundle).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("commit-msg-check")
+        })
     }
 
     fn stub(&self, body: &str) {
@@ -541,6 +573,141 @@ fn a_spent_budget_stops_as_a_limit_before_any_call() {
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["calls"], 0);
     assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn a_title_the_commit_msg_hook_refuses_stops_the_plan_before_any_work() {
+    let long = "### Task 1: Add one\nFirst body\n### Task 2: Add the second file\nSecond body\n";
+    let f = Fixture::supervised("100", false, long, &[], "git diff --check");
+    f.limit_subjects(15);
+    let refused = f.cmd().arg("submit-plan").assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
+    assert!(stderr.contains("the subject has 19 characters"), "{stderr}");
+    assert!(!f.scratch_left());
+    assert!(!stderr.contains("Task 1"), "{stderr}");
+    assert_eq!(f.state()["phase"], "planning");
+    let short = "### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n";
+    fs::write(f.bundle.join("plan.md"), short).unwrap();
+    f.cmd().arg("submit-plan").assert().success();
+    fs::write(f.bundle.join("plan.md"), long).unwrap();
+    let refused = f.cmd().args(["approve", "plan"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
+    assert_eq!(f.state()["phase"], "awaiting_plan_approval");
+}
+
+#[test]
+fn a_title_is_checked_as_the_subject_its_checkpoint_gets() {
+    let plan = "### Task 1\nFirst body\n### Task 2: Add two\nSecond body\n";
+    let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
+    f.commit_msg_hook(
+        "if [ -z \"$subject\" ]; then\n  echo \"commit-msg: empty subject\" >&2\n  exit 1\nfi",
+    );
+    f.cmd().arg("submit-plan").assert().success();
+    f.commit_msg_hook("printf '\\nChange-Id: I123\\n' >> \"$1\"");
+    fs::write(
+        f.bundle.join("plan.md"),
+        "### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n",
+    )
+    .unwrap();
+    let refused = f.cmd().args(["approve", "plan"]).assert().code(2);
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 1: Add one"), "{stderr}");
+    assert!(stderr.contains("Change-Id: I123"), "{stderr}");
+    assert!(!f.scratch_left());
+    f.commit_msg_hook("rm -f \"$1\"");
+    let refused = f.cmd().args(["approve", "plan"]).assert().code(2);
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("removes the message file"), "{stderr}");
+}
+
+#[test]
+fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
+    let f = Fixture::with_plan(
+        "100",
+        false,
+        "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n",
+    );
+    f.limit_subjects(10);
+    let rename = |task: &str, message: &str| {
+        f.cmd()
+            .args(["checkpoint", "--task", task, "--message", message])
+            .assert()
+    };
+    let early = rename("1", "One").code(2);
+    let stderr = String::from_utf8_lossy(&early.get_output().stderr);
+    assert!(stderr.contains("checkpoint needs --paths"), "{stderr}");
+    let refused = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
+    assert!(
+        stderr.contains("exuno task checkpoint --task 1 --message <subject>"),
+        "{stderr}"
+    );
+    assert_eq!(f.state()["phase"], "blocked");
+    for (task, message, reason) in [
+        ("2", "Two", "task 2 has no unfinished checkpoint"),
+        ("1", "Still too long", "the subject has 14 characters"),
+    ] {
+        let refused = rename(task, message).code(2);
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+    rename("1", "One").success();
+    assert_eq!(f.state()["phase"], "blocked");
+    let journal = fs::read_to_string(f.bundle.join("journal.jsonl")).unwrap();
+    let renamed: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(renamed["cmd"], "checkpoint");
+    assert_eq!(renamed["task"], "1");
+    assert_eq!(renamed["detail"]["message"], "One");
+    f.cmd().arg("resume").assert().success();
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%s"])
+        .current_dir(f.repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout),
+        "Add two\nOne\nInitial\n"
+    );
+}
+
+#[test]
+fn renaming_a_checkpoint_needs_a_blocked_task_and_a_commit_still_to_make() {
+    let f = Fixture::with_plan(
+        "100",
+        false,
+        "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n",
+    );
+    let rename = |message: &str| {
+        let refused = f
+            .cmd()
+            .args(["checkpoint", "--task", "1", "--message", message])
+            .assert()
+            .code(2);
+        String::from_utf8_lossy(&refused.get_output().stderr).into_owned()
+    };
+    let plan = fs::read_to_string(f.bundle.join("plan.md")).unwrap();
+    fs::write(f.bundle.join("plan.md"), "### Task 1: Changed\nBody\n").unwrap();
+    assert!(rename("One").contains("checkpoint needs --paths"));
+    assert_eq!(f.state()["phase"], "executing");
+    fs::write(f.bundle.join("plan.md"), &plan).unwrap();
+    f.cmd()
+        .args(["block", "--reason", "wait"])
+        .assert()
+        .success();
+    assert!(rename("One").contains("task 1 has no unfinished checkpoint"));
+    f.cmd().arg("resume").assert().success();
+    f.limit_subjects(10);
+    f.run().assert().failure();
+    f.commit_msg_hook(
+        "if [ \"$subject\" = One ]; then\n  git update-ref HEAD \"$(git commit-tree -p HEAD -m moved 'HEAD^{tree}')\"\nfi",
+    );
+    let stderr = rename("One");
+    assert!(stderr.contains("no longer starts from HEAD"), "{stderr}");
 }
 
 #[test]

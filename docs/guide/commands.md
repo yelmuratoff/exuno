@@ -183,13 +183,14 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task run --bundle <dir>` | Runs the approved plan on a clean feature branch. Uses the host and total budget set before plan approval. See [supervised execution](tasks.md#supervised-execution) |
 | `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |
-| `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
+| `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval. In a supervised task each title becomes a checkpoint commit subject, so `submit-plan` and `approve plan` run the repository's `commit-msg` hook on every unfinished title and refuse a plan whose titles it rejects |
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
 | `task publish --bundle <dir>` | Sends a supervised task’s approved revision to its approved origin branch and checks the remote before marking the task done |
 | `task next` | Marks the next task in progress and prints its id |
 | `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 3600 seconds |
 | `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |
 | `task checkpoint --task <id> --message <subject> --paths <path>...` | Commits the named paths for a done task. Refuses on `main` and `master` |
+| `task checkpoint --task <id> --message <subject>` | Gives a blocked supervised task's checkpoint a new subject after the `commit-msg` hook refused the old one. The hook must accept the new subject. `resume`, then `run`, commits the reviewed changes under it |
 | `task block --reason <text>` / `task resume` | Parks a task that waits for you, and takes it up again |
 | `task abandon --reason <text>` | Ends a task without a push |
 | `task resume-context` | Prints what a new session needs: the bundle, the goal, the phase, the last verify run, the head of `handoff.md`, and the next step |

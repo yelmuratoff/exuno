@@ -1,5 +1,6 @@
 //! `checkpoint`: commit the named paths for a finished task and record the commit on the bundle.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::json;
@@ -218,6 +219,75 @@ pub(super) fn stage(root: &Path, relative: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The subject a supervised checkpoint of task `id` commits under.
+pub(super) fn subject(id: &str, title: &str) -> String {
+    match title.trim() {
+        "" => format!("Task {id}"),
+        title => title.to_owned(),
+    }
+}
+
+/// Runs the repository's `commit-msg` hook on `subject`, written to a scratch
+/// file in `dir`, and returns why it refuses the subject or would rewrite it.
+pub(super) fn hook_refusal(
+    root: &Path,
+    dir: &Path,
+    subject: &str,
+) -> Result<Option<String>, Error> {
+    let scratch = dir.join(format!("commit-msg-check.{}", std::process::id()));
+    let written = format!("{subject}\n");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&scratch)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, written.as_bytes()))
+        .map_err(Error::task_internal)?;
+    let path = scratch.to_string_lossy();
+    let ran = git(
+        root,
+        &["hook", "run", "--ignore-missing", "commit-msg", "--", &path],
+        None,
+    );
+    let after = fs::read_to_string(&scratch).ok();
+    match fs::remove_file(&scratch) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(Error::task_internal(error));
+        }
+        _ => {}
+    }
+    let ran = ran?;
+    if ran.status.success() {
+        return Ok(match after {
+            None => Some(
+                "the hook removes the message file, so git commit could not read the subject"
+                    .into(),
+            ),
+            Some(text) if text.trim() != written.trim() => Some(format!(
+                "the hook rewrites the message to \"{}\", and a supervised checkpoint commits its subject unchanged",
+                text.trim()
+            )),
+            Some(_) => None,
+        });
+    }
+    let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
+    if said.contains("'hook' is not a git command") {
+        return Err(Error::TaskInternal(
+            "checking task titles with the commit-msg hook needs Git 2.36 or later".into(),
+        ));
+    }
+    let out = String::from_utf8_lossy(&ran.stdout);
+    if !out.trim().is_empty() {
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said.push_str(out.trim());
+    }
+    if said.is_empty() {
+        said = format!("the hook exited with {}", ran.status);
+    }
+    Ok(Some(said))
+}
+
 pub(super) fn commit_index(
     root: &Path,
     message: &str,
@@ -278,5 +348,24 @@ impl Checkpoint<'_> {
             ),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_check_never_writes_through_a_planted_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q"], None).unwrap().status.success());
+        let target = temp.path().join("target");
+        fs::write(&target, "keep\n").unwrap();
+        let link = repo.join(format!("commit-msg-check.{}", std::process::id()));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(hook_refusal(&repo, &repo, "Add one").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
     }
 }

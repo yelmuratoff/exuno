@@ -37,6 +37,7 @@ pub const HELP: Help = Help {
         "task verify [--timeout <seconds>]",
         "task done <task-id>",
         "task checkpoint --task <id> --message <subject> --paths <path>...",
+        "task checkpoint --task <id> --message <subject>",
         "task block --reason <text>",
         "task resume",
         "task abandon --reason <text>",
@@ -51,6 +52,7 @@ pub const HELP: Help = Help {
         "Owns state.json in a .agent-work/<bundle>/ directory. A supervised\ntask enters finalizing after execution. Only a verified, independently\nreviewed branch can then enter awaiting_push_approval.",
         "On a clean feature branch, set the host, budget and recovery with\nsupervise before submit-plan. Claude needs a positive cent allowance.\nCodex requires 0 and a subscription without a dollar cap. On macOS,\n--launch-agent enables the installed recovery service. --web-research on\nlets builders search and read the web; reviewers stay offline. After\napproval, run uses the approved settings on every start.",
         "verify runs the bundle's verify command and exits with its status.\ndone needs a passing verify on the unchanged working tree. The hook\ncommands print text for a host hook and exit 0 whatever they find.",
+        "checkpoint without --paths gives a blocked supervised task's checkpoint\na new subject after the commit-msg hook refused it. resume, then run,\ncommits the reviewed changes under that subject.",
         "hook claude and hook codex read the host's hook payload on stdin and\nprint that host's response JSON, or nothing. They exit 0 whatever the\npayload holds.",
     ],
     sections: &[
@@ -210,6 +212,11 @@ pub fn run(
             call.warn,
             (env.var)("XPC_SERVICE_NAME").as_deref() == Some("com.exuno.task-recovery"),
         )?,
+        Action::Checkpoint {
+            task,
+            message,
+            paths: None,
+        } => task::runner::rename_checkpoint(&mut call, (env.home)(), &task, &message)?,
         action => execute(action, &mut call)?,
     };
     if claiming && let Err(error) = lifecycle::claim(&mut call, &host_sessions(env.var)) {
@@ -333,8 +340,11 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
         Action::Checkpoint {
             task,
             message,
-            paths,
+            paths: Some(paths),
         } => checkpoint::checkpoint(call, &task, &message, &paths),
+        Action::Checkpoint { paths: None, .. } => {
+            unreachable!("run renames a checkpoint with the runner's registry")
+        }
         Action::Block { reason } => lifecycle::block(call, &reason),
         Action::Resume => lifecycle::resume(call),
         Action::Abandon { reason } => lifecycle::abandon(call, &reason),

@@ -13,6 +13,77 @@ fn mismatch() -> Error {
     Error::task_internal("checkpoint no longer matches the reviewed tree or Git history")
 }
 
+/// Gives the unfinished checkpoint of task `id` a new subject while its
+/// supervised bundle is blocked, after the `commit-msg` hook refused the old
+/// one. The next `run` commits the reviewed tree under `message`, with the
+/// same parent and tree checks as any interrupted checkpoint.
+pub fn rename_checkpoint(
+    call: &mut Call,
+    home: Option<String>,
+    id: &str,
+    message: &str,
+) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let stored = bundle.load()?;
+    if !stored.supervised() || stored.phase != Phase::Blocked {
+        return Err(Error::TaskUsage("checkpoint needs --paths".into()));
+    }
+    let state = lifecycle::load_guarded(&bundle)?.into_ready()?;
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(Error::TaskUsage("--message must not be empty".into()));
+    }
+    let repo = repo_root(bundle.dir())?
+        .canonicalize()
+        .map_err(Error::task_internal)?;
+    let dir = bundle.dir().canonicalize().map_err(Error::task_internal)?;
+    let root = registry(home)?;
+    let file = root.join(identity(&dir)).with_extension("json");
+    let unfinished = || Error::TaskUsage(format!("task {id} has no unfinished checkpoint"));
+    if !file.try_exists().map_err(Error::task_internal)? {
+        return Err(unfinished());
+    }
+    let _guard = lock(&root.join(identity(&repo)).with_extension("lock"))?;
+    let mut data = read(&file)?;
+    let Some(intent) = data
+        .intent
+        .as_mut()
+        .filter(|_| data.committing.as_deref() == Some(id))
+    else {
+        return Err(unfinished());
+    };
+    if let Some(said) = checkpoint::hook_refusal(&repo, bundle.dir(), message)? {
+        return Err(Error::TaskUsage(format!(
+            "the commit-msg hook refuses this subject:\n{said}"
+        )));
+    }
+    if head(&repo)? != intent.parent {
+        return Err(Error::TaskUsage(format!(
+            "task {id}'s checkpoint no longer starts from HEAD; resume, then run, and the runner checks what was committed"
+        )));
+    }
+    intent.message = message.to_owned();
+    let record = serde_json::to_vec_pretty(&data).map_err(Error::task_internal)?;
+    bundle.commit_with(
+        state.version,
+        state.clone(),
+        lifecycle::journal(
+            "checkpoint",
+            state.phase,
+            state.phase,
+            Some(id.to_owned()),
+            json!({ "message": message, "result": "renamed" }),
+        ),
+        || write_beside(&file, &record),
+    )?;
+    Ok(Output {
+        kind: "checkpoint",
+        data: json!({ "task": id, "message": message, "result": "renamed" }),
+        text: format!("task {id} will be committed as \"{message}\"; resume, then run"),
+        code: 0,
+    })
+}
+
 fn index_tree(repo: &Path) -> Result<String, Error> {
     let out = git(repo, &["write-tree"], None)?;
     if !out.status.success() {
@@ -91,11 +162,7 @@ impl Job {
         if intent.parent != self.data.head || intent.paths.is_empty() {
             return Err(mismatch());
         }
-        let message = if intent.message.is_empty() {
-            format!("Task {id}")
-        } else {
-            intent.message.clone()
-        };
+        let message = checkpoint::subject(id, &intent.message);
         if head(&self.repo)? == intent.parent {
             if self.paths()? != intent.paths
                 || self.worktree(&intent.parent, &intent.paths)? != intent.tree
@@ -116,7 +183,12 @@ impl Job {
             {
                 return Err(mismatch());
             }
-            checkpoint::commit_index(&self.repo, &message, None)?;
+            checkpoint::commit_index(&self.repo, &message, None).map_err(|error| match error {
+                Error::TaskInternal(text) => Error::TaskInternal(format!(
+                    "{text}\nif the commit-msg hook refused the subject, give the checkpoint one it accepts with `exuno task checkpoint --task {id} --message <subject>`, then resume"
+                )),
+                other => other,
+            })?;
         }
         let current = head(&self.repo)?;
         let out = git(
