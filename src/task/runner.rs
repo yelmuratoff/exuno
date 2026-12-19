@@ -21,6 +21,7 @@ pub use enrollment::approve;
 mod execution;
 #[path = "runner/checkpoint.rs"]
 mod recovery;
+pub use recovery::rename_checkpoint;
 
 fn registry(home: Option<String>) -> Result<PathBuf, Error> {
     let home = home.ok_or_else(|| Error::task_internal("missing home"))?;

@@ -190,6 +190,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task verify [--timeout <seconds>]` | Runs the bundle's verify command, keeps its log in the bundle, and exits with its status. The default timeout is 3600 seconds |
 | `task done <task-id>` | Marks a task done. Needs a passing `verify` on the unchanged working tree |
 | `task checkpoint --task <id> --message <subject> --paths <path>...` | Commits the named paths for a done task. Refuses on `main` and `master` |
+| `task checkpoint --task <id> --message <subject>` | Gives a blocked supervised task's checkpoint a new subject after the `commit-msg` hook refused the old one. The hook must accept the new subject. `resume`, then `run`, commits the reviewed changes under it |
 | `task block --reason <text>` / `task resume` | Parks a task that waits for you, and takes it up again |
 | `task abandon --reason <text>` | Ends a task without a push |
 | `task resume-context` | Prints what a new session needs: the bundle, the goal, the phase, the last verify run, the head of `handoff.md`, and the next step |

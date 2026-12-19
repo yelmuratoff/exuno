@@ -13,6 +13,72 @@ fn mismatch() -> Error {
     Error::task_internal("checkpoint no longer matches the reviewed tree or Git history")
 }
 
+/// Gives the unfinished checkpoint of task `id` a new subject while its
+/// supervised bundle is blocked, after the `commit-msg` hook refused the old
+/// one. The next `run` commits the reviewed tree under `message`, with the
+/// same parent and tree checks as any interrupted checkpoint.
+pub fn rename_checkpoint(
+    call: &mut Call,
+    home: Option<String>,
+    id: &str,
+    message: &str,
+) -> Result<Output, Error> {
+    let bundle = Bundle::resolve(call)?;
+    let state = lifecycle::load_guarded(&bundle)?.into_ready()?;
+    if !state.supervised() || state.phase != Phase::Blocked {
+        return Err(Error::TaskUsage("checkpoint needs --paths".into()));
+    }
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(Error::TaskUsage("--message must not be empty".into()));
+    }
+    let repo = repo_root(bundle.dir())?
+        .canonicalize()
+        .map_err(Error::task_internal)?;
+    let dir = bundle.dir().canonicalize().map_err(Error::task_internal)?;
+    let root = registry(home)?;
+    let _guard = lock(&root.join(identity(&repo)).with_extension("lock"))?;
+    let file = root.join(identity(&dir)).with_extension("json");
+    let unfinished = || Error::TaskUsage(format!("task {id} has no unfinished checkpoint"));
+    if !file.try_exists().map_err(Error::task_internal)? {
+        return Err(unfinished());
+    }
+    let mut data = read(&file)?;
+    let Some(intent) = data
+        .intent
+        .as_mut()
+        .filter(|_| data.committing.as_deref() == Some(id))
+    else {
+        return Err(unfinished());
+    };
+    let scratch = bundle.dir().join(lifecycle::SUBJECT_SCRATCH);
+    if let Some(said) = checkpoint::hook_refusal(&repo, &scratch, message)? {
+        return Err(Error::TaskUsage(format!(
+            "the commit-msg hook refuses this subject:\n{said}"
+        )));
+    }
+    intent.message = message.to_owned();
+    let record = serde_json::to_vec_pretty(&data).map_err(Error::task_internal)?;
+    bundle.commit_with(
+        state.version,
+        state.clone(),
+        lifecycle::journal(
+            "checkpoint",
+            state.phase,
+            state.phase,
+            Some(id.to_owned()),
+            json!({ "message": message, "result": "renamed" }),
+        ),
+        || write_beside(&file, &record),
+    )?;
+    Ok(Output {
+        kind: "checkpoint",
+        data: json!({ "task": id, "message": message }),
+        text: format!("task {id} will be committed as \"{message}\"; resume, then run"),
+        code: 0,
+    })
+}
+
 fn index_tree(repo: &Path) -> Result<String, Error> {
     let out = git(repo, &["write-tree"], None)?;
     if !out.status.success() {

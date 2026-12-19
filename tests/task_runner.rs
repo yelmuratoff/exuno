@@ -584,6 +584,55 @@ fn a_title_the_commit_msg_hook_refuses_stops_the_plan_before_any_work() {
 }
 
 #[test]
+fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
+    let f = Fixture::with_plan(
+        "100",
+        false,
+        "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n",
+    );
+    f.limit_subjects(10);
+    let rename = |task: &str, message: &str| {
+        f.cmd()
+            .args(["checkpoint", "--task", task, "--message", message])
+            .assert()
+    };
+    let early = rename("1", "One").code(2);
+    let stderr = String::from_utf8_lossy(&early.get_output().stderr);
+    assert!(stderr.contains("checkpoint needs --paths"), "{stderr}");
+    let refused = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
+    assert_eq!(f.state()["phase"], "blocked");
+    for (task, message, reason) in [
+        ("2", "Two", "task 2 has no unfinished checkpoint"),
+        ("1", "Still too long", "the subject has 14 characters"),
+    ] {
+        let refused = rename(task, message).code(2);
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+    rename("1", "One").success();
+    assert_eq!(f.state()["phase"], "blocked");
+    let journal = fs::read_to_string(f.bundle.join("journal.jsonl")).unwrap();
+    let renamed: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(renamed["cmd"], "checkpoint");
+    assert_eq!(renamed["task"], "1");
+    assert_eq!(renamed["detail"]["message"], "One");
+    f.cmd().arg("resume").assert().success();
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+    let log = std::process::Command::new("git")
+        .args(["log", "--format=%s"])
+        .current_dir(f.repo.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout),
+        "Add two\nOne\nInitial\n"
+    );
+}
+
+#[test]
 fn raising_a_blocked_limit_preserves_spending_and_other_limits() {
     let f = Fixture::with_limits(
         "100",

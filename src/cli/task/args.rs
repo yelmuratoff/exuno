@@ -52,7 +52,8 @@ pub(super) enum Action {
     Checkpoint {
         task: String,
         message: String,
-        paths: Vec<PathBuf>,
+        /// `None` renames the unfinished checkpoint of a blocked supervised task.
+        paths: Option<Vec<PathBuf>>,
     },
     Block {
         reason: String,
@@ -279,11 +280,7 @@ pub(super) fn parse(args: &[String]) -> Result<Parsed, Error> {
             Action::Checkpoint {
                 task: task.ok_or_else(|| usage("checkpoint needs --task"))?,
                 message: message.ok_or_else(|| usage("checkpoint needs --message"))?,
-                paths: paths
-                    .ok_or_else(|| usage("checkpoint needs --paths"))?
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect(),
+                paths: paths.map(|paths| paths.into_iter().map(PathBuf::from).collect()),
             }
         }
         "block" => {
@@ -785,7 +782,7 @@ mod tests {
             Action::Checkpoint {
                 task: "1".to_owned(),
                 message: "m".to_owned(),
-                paths: vec![PathBuf::from("a"), PathBuf::from("b/c")],
+                paths: Some(vec![PathBuf::from("a"), PathBuf::from("b/c")]),
             }
         );
         assert!(parsed.json);
@@ -809,16 +806,22 @@ mod tests {
             Action::Checkpoint {
                 task: "1".to_owned(),
                 message: "m".to_owned(),
-                paths: vec![PathBuf::from("a"), PathBuf::from("b")],
+                paths: Some(vec![PathBuf::from("a"), PathBuf::from("b")]),
             }
         );
     }
 
     #[test]
-    fn checkpoint_needs_its_three_options() {
+    fn checkpoint_needs_a_task_and_a_message_and_paths_only_with_a_value() {
         assert_eq!(
-            refused(&["checkpoint", "--task", "1", "--message", "m"]),
-            "checkpoint needs --paths"
+            parse(&words(&["checkpoint", "--task", "1", "--message", "m"]))
+                .unwrap()
+                .action,
+            Action::Checkpoint {
+                task: "1".to_owned(),
+                message: "m".to_owned(),
+                paths: None,
+            }
         );
         assert_eq!(
             refused(&[
