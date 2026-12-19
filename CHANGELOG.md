@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.59.0
 
 ### Changed
 
-- **Supervised fixes stop when they repeat.** The third identical verification failure in a task blocks it with the failing line. After a repeat and from the fourth fix on, the builder runs on the final-review model or the host default. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/main/docs/guide/tasks.md#supervised-execution).
+- **Supervised fixes stop when they repeat.** The third identical verification failure in a task blocks it with the failing line. After a repeat and from the fourth fix on, the builder runs on the final-review model or the host default. See [supervised execution](https://github.com/yelmuratoff/exuno/blob/0.59.0/docs/guide/tasks.md#supervised-execution).
 - **Builders can report `BLOCKED`** when the environment or the plan stops the work. The runner then blocks the task instead of sending another fix.
 - **Re-reviews** get the earlier findings and raise new ones only for regressions from the fixes or broken acceptance criteria.
 
