@@ -3,6 +3,8 @@ use super::*;
 const REPEAT_LIMIT: u64 = 2;
 const ESCALATE_AFTER_FIXES: u64 = 3;
 const EXCERPT_CHARS: usize = 300;
+const CONTEXT_BEFORE: usize = 2;
+const CONTEXT_AFTER: usize = 4;
 const TIME_UNITS: [&str; 11] = [
     "ms", "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minutes", "h",
 ];
@@ -47,6 +49,7 @@ impl Job {
                 self.data.findings = None;
                 self.data.failure = None;
                 self.data.repeats = 0;
+                self.data.held = false;
                 self.data.stage = if finalizing {
                     Stage::Verify
                 } else {
@@ -69,10 +72,18 @@ impl Job {
                 continue;
             }
             if self.data.stage == Stage::Build {
+                if self.data.held {
+                    if self.data.fixes >= self.limits.max_fixes {
+                        return Err(self.out_of_fixes());
+                    }
+                    self.data.held = false;
+                    self.data.fixes += 1;
+                    self.save()?;
+                }
                 let prompt = self.prompt(&state, id, false)?;
                 let reply = self.dispatch(&state, false, &prompt)?;
                 if let Some(reason) = blocker(&reply.text) {
-                    return Err(Error::task_internal(format!(
+                    return Err(Error::TaskStalled(format!(
                         "the builder reported a blocker: {reason}"
                     )));
                 }
@@ -107,7 +118,7 @@ impl Job {
                     verified.text
                 ))?;
                 if let Some(excerpt) = repeated {
-                    return Err(Error::task_internal(format!(
+                    return Err(Error::TaskStalled(format!(
                         "verification failed the same way {} times in a row ({excerpt}); research the cause and change the approach or the task before resuming",
                         self.data.repeats + 1
                     )));
@@ -127,18 +138,22 @@ impl Job {
     }
 
     fn fix(&mut self, feedback: &str) -> Result<(), Error> {
-        let count = self.data.fixes;
-        if count >= self.limits.max_fixes {
-            self.save()?;
-            return Err(Error::task_internal(format!(
-                "review or verification still failing after {} fixes",
-                self.limits.max_fixes
-            )));
-        }
-        self.data.fixes = count + 1;
         self.data.stage = Stage::Build;
         self.data.feedback = Some(feedback.to_owned());
+        if self.data.fixes >= self.limits.max_fixes {
+            self.data.held = true;
+            self.save()?;
+            return Err(self.out_of_fixes());
+        }
+        self.data.fixes += 1;
         self.save()
+    }
+
+    fn out_of_fixes(&self) -> Error {
+        Error::TaskStalled(format!(
+            "review or verification still failing after {} fixes",
+            self.limits.max_fixes
+        ))
     }
 
     fn note_failure(&mut self, failure: Option<(String, String)>) -> Option<String> {
@@ -476,32 +491,45 @@ fn blocker(report: &str) -> Option<String> {
 
 fn failure_signature(log: &Path) -> Option<(String, String)> {
     let text = String::from_utf8_lossy(&fs::read(log).ok()?).into_owned();
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let mut chosen: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| {
-            let lower = l.to_ascii_lowercase();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let failing: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let lower = lines[i].to_ascii_lowercase();
             lower.contains("error") || lower.contains("fail")
         })
         .collect();
-    if chosen.is_empty() {
-        chosen = lines[lines.len().saturating_sub(20)..].to_vec();
-    }
-    let first = excerpt(chosen.first()?);
-    let mut normalized: Vec<String> = chosen.iter().map(|l| without_volatile_numbers(l)).collect();
+    let chosen: std::collections::BTreeSet<usize> = if failing.is_empty() {
+        let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].is_empty()).collect();
+        filled[filled.len().saturating_sub(20)..]
+            .iter()
+            .copied()
+            .collect()
+    } else {
+        failing.iter().flat_map(|&i| context(&lines, i)).collect()
+    };
+    let first = excerpt(lines[*failing.first().or(chosen.first())?]);
+    let mut normalized: Vec<String> = chosen
+        .iter()
+        .map(|&i| without_volatile_numbers(lines[i]))
+        .collect();
     normalized.sort();
     Some((sha256_hex(normalized.join("\n").as_bytes()), first))
 }
 
+fn context(lines: &[&str], at: usize) -> std::ops::RangeInclusive<usize> {
+    let mut start = at;
+    while at - start < CONTEXT_BEFORE && start > 0 && !lines[start - 1].is_empty() {
+        start -= 1;
+    }
+    let mut end = at;
+    while end - at < CONTEXT_AFTER && end + 1 < lines.len() && !lines[end + 1].is_empty() {
+        end += 1;
+    }
+    start..=end
+}
+
 fn without_volatile_numbers(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
-    let free =
-        |c: Option<&char>| c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '[' | ']')));
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     while i < chars.len() {
@@ -517,19 +545,46 @@ fn without_volatile_numbers(line: &str) -> String {
         {
             i += 1;
         }
-        let unit: String = chars[i..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .collect();
-        let standalone = free(start.checked_sub(1).and_then(|j| chars.get(j)))
-            && (free(chars.get(i)) || TIME_UNITS.contains(&unit.as_str()));
-        if standalone {
+        if opens_number(&chars[..start]) && closes_number(&chars[i..]) {
             out.push('#');
         } else {
             out.extend(&chars[start..i]);
         }
     }
     out
+}
+
+fn separates(c: char) -> bool {
+    !(c.is_alphanumeric() || matches!(c, '_' | '[' | ']'))
+}
+
+fn opens_number(before: &[char]) -> bool {
+    let Some(&last) = before.last() else {
+        return true;
+    };
+    if last == 'T' {
+        return before.len() >= 2 && before[before.len() - 2].is_ascii_digit();
+    }
+    separates(last)
+        && !before
+            .iter()
+            .rev()
+            .find(|&&c| !matches!(c, '-' | '/' | '#'))
+            .is_some_and(|c| c.is_alphabetic())
+}
+
+fn closes_number(after: &[char]) -> bool {
+    let Some(&next) = after.first() else {
+        return true;
+    };
+    let unit: String = after
+        .iter()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    separates(next)
+        || TIME_UNITS.contains(&unit.as_str())
+        || (next == 'T' && after.get(1).is_some_and(char::is_ascii_digit))
+        || (next == 'Z' && after.get(1).is_none_or(|&c| separates(c)))
 }
 
 fn excerpt(text: &str) -> String {
@@ -650,7 +705,37 @@ mod tests {
         );
         assert_eq!(first.0, again.0);
         assert_ne!(first.0, other.0);
+        assert_eq!(
+            log(
+                "iso-a.log",
+                "error: probe timed out at 2026-12-13T10:01:02.123Z\n"
+            )
+            .0,
+            log(
+                "iso-b.log",
+                "error: probe timed out at 2026-12-14T11:52:40.007Z\n"
+            )
+            .0,
+        );
         let pairs = [
+            (
+                "error[E0308]: mismatched types\n --> src/a.rs:4:9\n  |\n4 |     let x: i32 = \"a\";\n",
+                "error[E0308]: mismatched types\n --> src/a.rs:9:9\n  |\n9 |     let y: u8 = 1.5;\n",
+            ),
+            (
+                "# pkg\n./a.go:5:2: undefined: foo\nFAIL\tpkg [build failed]\n",
+                "# pkg\n./a.go:9:2: undefined: bar\nFAIL\tpkg [build failed]\n",
+            ),
+            (
+                "FAIL src/math.test.js\n  ● math › adds\n",
+                "FAIL src/math.test.js\n  ● math › subtracts\n",
+            ),
+            ("error: test-case-2 failed\n", "error: test-case-3 failed\n"),
+            (
+                "--- FAIL: TestParse/#01 (0.00s)\n",
+                "--- FAIL: TestParse/#02 (0.00s)\n",
+            ),
+            ("FAIL login-2.spec.ts\n", "FAIL login-3.spec.ts\n"),
             ("FAILED test_parse[1]\n", "FAILED test_parse[2]\n"),
             (
                 "error: ParserV1Tests failed\n",
