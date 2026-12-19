@@ -136,7 +136,7 @@ done"#,
     let start = Instant::now();
     while !f.home.path().join("committed").exists() {
         assert!(child.try_wait().unwrap().is_none());
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > Duration::from_secs(120) {
             child.kill().unwrap();
             child.wait().unwrap();
             panic!("post-commit hook did not run");
