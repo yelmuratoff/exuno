@@ -1,5 +1,6 @@
 //! `checkpoint`: commit the named paths for a finished task and record the commit on the bundle.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::json;
@@ -216,6 +217,44 @@ pub(super) fn stage(root: &Path, relative: &[String]) -> Result<(), Error> {
         return Err(git_failure("add", &added, ""));
     }
     Ok(())
+}
+
+/// Runs the repository's `commit-msg` hook on `subject`, written to `scratch`,
+/// and returns the hook's output when it refuses the subject.
+pub(super) fn hook_refusal(
+    root: &Path,
+    scratch: &Path,
+    subject: &str,
+) -> Result<Option<String>, Error> {
+    fs::write(scratch, format!("{}\n", subject.trim())).map_err(Error::task_internal)?;
+    let path = scratch.to_string_lossy();
+    let ran = git(
+        root,
+        &["hook", "run", "--ignore-missing", "commit-msg", "--", &path],
+        None,
+    );
+    fs::remove_file(scratch).map_err(Error::task_internal)?;
+    let ran = ran?;
+    if ran.status.success() {
+        return Ok(None);
+    }
+    let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
+    if said.contains("'hook' is not a git command") {
+        return Err(Error::TaskInternal(
+            "checking task titles with the commit-msg hook needs Git 2.36 or later".into(),
+        ));
+    }
+    let out = String::from_utf8_lossy(&ran.stdout);
+    if !out.trim().is_empty() {
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said.push_str(out.trim());
+    }
+    if said.is_empty() {
+        said = format!("the hook exited with {}", ran.status);
+    }
+    Ok(Some(said))
 }
 
 pub(super) fn commit_index(

@@ -183,7 +183,7 @@ Whether two notes contradict each other, or a note is no longer true, takes read
 | `task run --bundle <dir>` | Runs the approved plan on a clean feature branch. Uses the host and total budget set before plan approval. See [supervised execution](tasks.md#supervised-execution) |
 | `task recover` | Resumes eligible jobs registered for recovery by this user on this machine |
 | `task status` | Prints where the task stands |
-| `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval |
+| `task submit-plan` | Reads the `### Task <id>: <title>` headings from `plan.md` and waits for approval. In a supervised task each title becomes a checkpoint commit subject, so `submit-plan` and `approve plan` run the repository's `commit-msg` hook on every unfinished title and refuse a plan whose titles it rejects |
 | `task approve plan` / `task approve push` | Records your approval of the plan, or of the push |
 | `task publish --bundle <dir>` | Sends a supervised task’s approved revision to its approved origin branch and checks the remote before marking the task done |
 | `task next` | Marks the next task in progress and prints its id |

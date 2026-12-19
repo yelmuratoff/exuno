@@ -36,6 +36,14 @@ impl Fixture {
     }
 
     fn with_verify(budget: &str, launch: bool, plan: &str, limits: &[&str], verify: &str) -> Self {
+        let fixture = Self::supervised(budget, launch, plan, limits, verify);
+        for args in [&["submit-plan"][..], &["approve", "plan"]] {
+            fixture.cmd().args(args).assert().success();
+        }
+        fixture
+    }
+
+    fn supervised(budget: &str, launch: bool, plan: &str, limits: &[&str], verify: &str) -> Self {
         let repo = Project::empty();
         repo.git(&["switch", "-q", "-c", "feature"]);
         repo.git(&["commit", "--allow-empty", "-qm", "Initial"]);
@@ -63,10 +71,20 @@ esac"#,
             setup.arg("--launch-agent");
         }
         setup.assert().success();
-        for args in [&["submit-plan"][..], &["approve", "plan"]] {
-            fixture.cmd().args(args).assert().success();
-        }
         fixture
+    }
+
+    /// Installs a commit-msg hook that refuses a subject longer than `max` characters.
+    fn limit_subjects(&self, max: usize) {
+        let hook = self.repo.join(".git/hooks/commit-msg");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nsubject=$(head -n 1 \"$1\")\nif [ ${{#subject}} -gt {max} ]; then\n  echo \"commit-msg: the subject has ${{#subject}} characters\" >&2\n  exit 1\nfi\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     fn stub(&self, body: &str) {
@@ -541,6 +559,28 @@ fn a_spent_budget_stops_as_a_limit_before_any_call() {
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["calls"], 0);
     assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn a_title_the_commit_msg_hook_refuses_stops_the_plan_before_any_work() {
+    let long = "### Task 1: Add one\nFirst body\n### Task 2: Add the second file\nSecond body\n";
+    let f = Fixture::supervised("100", false, long, &[], "git diff --check");
+    f.limit_subjects(15);
+    let refused = f.cmd().arg("submit-plan").assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
+    assert!(stderr.contains("the subject has 19 characters"), "{stderr}");
+    assert!(!fs::exists(f.bundle.join("commit-msg-check")).unwrap());
+    assert!(!stderr.contains("Task 1"), "{stderr}");
+    assert_eq!(f.state()["phase"], "planning");
+    let short = "### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n";
+    fs::write(f.bundle.join("plan.md"), short).unwrap();
+    f.cmd().arg("submit-plan").assert().success();
+    fs::write(f.bundle.join("plan.md"), long).unwrap();
+    let refused = f.cmd().args(["approve", "plan"]).assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
+    assert_eq!(f.state()["phase"], "awaiting_plan_approval");
 }
 
 #[test]

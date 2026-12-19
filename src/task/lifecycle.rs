@@ -286,6 +286,21 @@ pub fn submit_plan(call: &mut Call) -> Result<Output, Error> {
     let to = target(&state, Command::SubmitPlan)?;
     let mut output = phase_output("submit-plan", to);
     if state.supervised() {
+        let plan =
+            fs::read_to_string(bundle.dir().join("plan.md")).map_err(Error::task_internal)?;
+        let parsed = sections(&plan)?;
+        check_titles(
+            &bundle,
+            parsed
+                .iter()
+                .filter(|s| {
+                    !state
+                        .tasks
+                        .iter()
+                        .any(|t| t.id == s.id && t.status == TaskStatus::Done)
+                })
+                .map(|s| (s.id, s.title)),
+        )?;
         let terms = super::supervised::execution(&state)?;
         output.data["execution"] = json!(terms);
         output.text.push_str(&format!("\n{}", terms.summary()));
@@ -341,6 +356,13 @@ pub(super) fn approve_plan_with_calls(
     };
     let mut tasks = approved_tasks(&state, &text, spec.as_deref())?;
     if state.supervised() {
+        check_titles(
+            &bundle,
+            tasks
+                .iter()
+                .filter(|t| t.status != TaskStatus::Done)
+                .map(|t| (t.id.as_str(), t.title.as_str())),
+        )?;
         let limits = super::supervised::execution(&state)?
             .limits
             .unwrap_or_default();
@@ -395,6 +417,31 @@ pub(super) fn approve_plan_with_calls(
         text: format!("{} ({count} tasks)", to.as_str()),
         code: 0,
     })
+}
+
+pub(super) const SUBJECT_SCRATCH: &str = "commit-msg-check";
+
+/// Refuses the plan when the repository's `commit-msg` hook refuses a title
+/// the runner will use as a checkpoint subject.
+fn check_titles<'a>(
+    bundle: &Bundle,
+    titles: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<(), Error> {
+    let root = repo_root(bundle.dir())?;
+    let scratch = bundle.dir().join(SUBJECT_SCRATCH);
+    let mut refused = Vec::new();
+    for (id, title) in titles {
+        if let Some(said) = super::checkpoint::hook_refusal(&root, &scratch, title)? {
+            refused.push(format!("Task {id}: {}\n{said}", title.trim()));
+        }
+    }
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(Error::TaskUsage(format!(
+        "the commit-msg hook refuses these task titles, which become checkpoint commit subjects. Reword them in plan.md and try again.\n{}",
+        refused.join("\n")
+    )))
 }
 
 fn require_capacity(tasks: &[Task], calls: u64, limit: u64) -> Result<(), Error> {
