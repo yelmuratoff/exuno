@@ -502,7 +502,13 @@ fn reapproval_requires_explicit_run_and_keeps_spending_history() {
 fn failures_exhaust_retries_without_approving_anything() {
     let f = Fixture::new();
     f.stub("exit 1");
-    f.run().assert().failure();
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        stderr.contains("agent failed with exit status: 1 (restart limit 5 reached)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("internal error"), "{stderr}");
     assert_eq!(f.state()["phase"], "blocked");
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["calls"], 6);

@@ -427,7 +427,13 @@ impl Job {
                     if self.data.restarts >= self.limits.max_restarts {
                         self.data.pending = false;
                         self.save()?;
-                        return Err(error);
+                        return Err(match error {
+                            Error::TaskInternal(cause) => Error::TaskStalled(format!(
+                                "{cause} (restart limit {} reached)",
+                                self.limits.max_restarts
+                            )),
+                            other => other,
+                        });
                     }
                     self.retry()?;
                 }
