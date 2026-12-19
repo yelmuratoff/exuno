@@ -1,10 +1,11 @@
 use super::*;
 
-/// Identical verification failures in a row, after the first, that stop the step.
 const REPEAT_LIMIT: u64 = 2;
-/// Fixes per step that a builder makes on its approved model before escalation.
 const ESCALATE_AFTER_FIXES: u64 = 3;
 const EXCERPT_CHARS: usize = 300;
+const TIME_UNITS: [&str; 11] = [
+    "ms", "s", "sec", "secs", "second", "seconds", "m", "min", "mins", "minutes", "h",
+];
 
 impl Job {
     pub(super) fn execute(&mut self, call: &mut Call) -> Result<Output, Error> {
@@ -98,7 +99,7 @@ impl Job {
                 .then(|| verified.data["log"].as_str())
                 .flatten()
                 .and_then(|log| failure_signature(&self.bundle.dir().join(log)));
-            let repeated = self.note_failure(failure)?;
+            let repeated = self.note_failure(failure);
             if verified.code != 0 {
                 self.fix(&format!(
                     "Verification failed. Read the log in {}. {}",
@@ -128,6 +129,7 @@ impl Job {
     fn fix(&mut self, feedback: &str) -> Result<(), Error> {
         let count = self.data.fixes;
         if count >= self.limits.max_fixes {
+            self.save()?;
             return Err(Error::task_internal(format!(
                 "review or verification still failing after {} fixes",
                 self.limits.max_fixes
@@ -139,13 +141,11 @@ impl Job {
         self.save()
     }
 
-    /// Records the outcome of a verification and returns the failure excerpt once the
-    /// same failure has repeated `REPEAT_LIMIT` times after the first.
-    fn note_failure(&mut self, failure: Option<(String, String)>) -> Result<Option<String>, Error> {
+    fn note_failure(&mut self, failure: Option<(String, String)>) -> Option<String> {
         let Some((signature, excerpt)) = failure else {
             self.data.failure = None;
             self.data.repeats = 0;
-            return self.save().map(|()| None);
+            return None;
         };
         if self.data.failure.as_ref() == Some(&signature) {
             self.data.repeats += 1;
@@ -153,8 +153,7 @@ impl Job {
             self.data.failure = Some(signature);
             self.data.repeats = 0;
         }
-        self.save()?;
-        Ok((self.data.repeats >= REPEAT_LIMIT).then_some(excerpt))
+        (self.data.repeats >= REPEAT_LIMIT).then_some(excerpt)
     }
 
     fn escalated(&self) -> bool {
@@ -458,14 +457,15 @@ fn has_evidence(verdict: &str, files: &[PathBuf]) -> bool {
         })
 }
 
-/// The reason a builder gave when its report starts with `BLOCKED`.
 fn blocker(report: &str) -> Option<String> {
     let mut lines = report.lines().map(str::trim).filter(|l| !l.is_empty());
     let rest = lines.next()?.strip_prefix("BLOCKED")?;
-    if rest.starts_with(|c: char| c.is_alphanumeric()) {
+    if !(rest.is_empty() || rest.starts_with([':', '-', '—', '.', ' ', '\t'])) {
         return None;
     }
-    let rest = rest.trim_start_matches([':', '-', '—', ' ']).trim();
+    let rest = rest
+        .trim_start_matches([':', '-', '—', '.', ' ', '\t'])
+        .trim();
     let reason = if rest.is_empty() {
         lines.next().unwrap_or("no reason given")
     } else {
@@ -474,8 +474,6 @@ fn blocker(report: &str) -> Option<String> {
     Some(excerpt(reason))
 }
 
-/// What identifies a verification failure across fixes: the log's error and failure
-/// lines without digits, or its last lines when it has none, and the first of them.
 fn failure_signature(log: &Path) -> Option<(String, String)> {
     let text = String::from_utf8_lossy(&fs::read(log).ok()?).into_owned();
     let lines: Vec<&str> = text
@@ -495,13 +493,43 @@ fn failure_signature(log: &Path) -> Option<(String, String)> {
         chosen = lines[lines.len().saturating_sub(20)..].to_vec();
     }
     let first = excerpt(chosen.first()?);
-    let mut normalized: Vec<String> = chosen
-        .iter()
-        .map(|l| l.chars().filter(|c| !c.is_ascii_digit()).collect())
-        .collect();
+    let mut normalized: Vec<String> = chosen.iter().map(|l| without_volatile_numbers(l)).collect();
     normalized.sort();
-    normalized.dedup();
     Some((sha256_hex(normalized.join("\n").as_bytes()), first))
+}
+
+fn without_volatile_numbers(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let free =
+        |c: Option<&char>| c.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '[' | ']')));
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len()
+            && (chars[i].is_ascii_digit()
+                || (chars[i] == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)))
+        {
+            i += 1;
+        }
+        let unit: String = chars[i..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        let standalone = free(start.checked_sub(1).and_then(|j| chars.get(j)))
+            && (free(chars.get(i)) || TIME_UNITS.contains(&unit.as_str()));
+        if standalone {
+            out.push('#');
+        } else {
+            out.extend(&chars[start..i]);
+        }
+    }
+    out
 }
 
 fn excerpt(text: &str) -> String {
@@ -584,7 +612,16 @@ mod tests {
             Some("xcodebuild is missing")
         );
         assert_eq!(blocker("BLOCKED").as_deref(), Some("no reason given"));
-        for report in ["Done. BLOCKED nothing", "BLOCKEDNESS fixed", "Changed a.rs"] {
+        assert_eq!(
+            blocker("BLOCKED.\nThe simulator is missing").as_deref(),
+            Some("The simulator is missing")
+        );
+        for report in [
+            "Done. BLOCKED nothing",
+            "BLOCKEDNESS fixed",
+            "BLOCKED_ON_X waiting",
+            "Changed a.rs",
+        ] {
             assert_eq!(blocker(report), None, "{report}");
         }
         let long = format!("BLOCKED {}", "x".repeat(400));
@@ -592,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn failures_that_differ_only_in_numbers_share_a_signature() {
+    fn failures_that_differ_only_in_locations_times_and_counts_share_a_signature() {
         let temp = tempfile::tempdir().unwrap();
         let log = |name: &str, text: &str| {
             let path = temp.path().join(name);
@@ -601,11 +638,11 @@ mod tests {
         };
         let first = log(
             "a.log",
-            "Test Suite started at 10:01\nerror: CanvasProbeTests.swift:41 unavailable\nExecuted 503 tests, 1 failure in 12.3s\n",
+            "Test Suite started at 10:01\nerror: CanvasProbeTests.swift:41 unavailable\nTest Suite failed at 2026-12-13 10:01:02.123\nExecuted 503 tests, 1 failure in 12.3s\n",
         );
         let again = log(
             "b.log",
-            "Test Suite started at 11:52\nerror: CanvasProbeTests.swift:44 unavailable\nExecuted 504 tests, 1 failure in 9.8s\n",
+            "Test Suite started at 11:52\nerror: CanvasProbeTests.swift:44 unavailable\nTest Suite failed at 2026-12-14 11:52:40.007\nExecuted 504 tests, 1 failure in 9.8s\n",
         );
         let other = log(
             "c.log",
@@ -613,6 +650,23 @@ mod tests {
         );
         assert_eq!(first.0, again.0);
         assert_ne!(first.0, other.0);
+        let pairs = [
+            ("FAILED test_parse[1]\n", "FAILED test_parse[2]\n"),
+            (
+                "error: ParserV1Tests failed\n",
+                "error: ParserV2Tests failed\n",
+            ),
+            ("error: test_case_2 failed\n", "error: test_case_3 failed\n"),
+            (
+                "error: unused value\nerror: unused value\nerror: unused value\n",
+                "error: unused value\nerror: unused value\n",
+            ),
+        ];
+        for (index, (before, after)) in pairs.iter().enumerate() {
+            let before = log(&format!("p{index}.log"), before);
+            let after = log(&format!("q{index}.log"), after);
+            assert_ne!(before.0, after.0, "{}", before.1);
+        }
         assert_eq!(first.1, "error: CanvasProbeTests.swift:41 unavailable");
         let quiet = log("d.log", "trailing whitespace in one.txt\n");
         assert_eq!(quiet.1, "trailing whitespace in one.txt");

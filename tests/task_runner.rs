@@ -610,24 +610,60 @@ fn the_same_verification_failure_stops_the_step_and_escalates_the_builder_first(
 }
 
 #[test]
-fn changing_failures_run_until_the_fix_limit_on_the_approved_model() {
+fn changing_failures_run_to_the_fix_limit_and_escalate_from_the_fourth_fix() {
     let f = Fixture::with_verify(
         "100",
         false,
         "### Task 1: One\n",
-        &["--builder-model", "sonnet", "--max-fixes", "3"],
+        &[
+            "--builder-model",
+            "sonnet",
+            "--final-review-model",
+            "opus",
+            "--max-fixes",
+            "5",
+        ],
         REJECT_BAD,
     );
     stub_bad_builds(&f, "$(printf 'x%.0s' $(seq 1 $n))");
     let result = f.run().assert().failure();
     let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
-    assert!(stderr.contains("still failing after 3 fixes"), "{stderr}");
+    assert!(stderr.contains("still failing after 5 fixes"), "{stderr}");
     let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
-    assert_eq!(calls.lines().count(), 4, "{calls}");
-    assert!(
-        calls.lines().all(|c| c.ends_with("--model sonnet")),
+    let models: Vec<_> = calls
+        .lines()
+        .map(|call| call.split_once("--model ").map(|(_, model)| model))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("sonnet"),
+            Some("opus"),
+            Some("opus")
+        ],
         "{calls}"
     );
+}
+
+#[test]
+fn findings_that_hit_the_fix_limit_are_kept_for_the_next_review() {
+    let f = Fixture::with_limits("100", false, "### Task 1: Add one\n", &["--max-fixes", "1"]);
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*)
+    if [ -e "$HOME/reviewed" ]; then result='CHANGES\nSecond finding.'; else touch "$HOME/reviewed"; result='CHANGES\nFirst finding.'; fi ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *) exit 20 ;;
+esac"#,
+    );
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(stderr.contains("still failing after 1 fixes"), "{stderr}");
+    let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    assert_eq!(job["findings"], "CHANGES\nSecond finding.");
 }
 
 #[test]
