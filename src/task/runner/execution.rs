@@ -536,10 +536,16 @@ fn counts_zero(line: &str, at: usize) -> bool {
         .find(|c: char| !c.is_ascii_alphabetic())
         .map_or(line.len(), |len| at + len);
     let before = line[..start].trim_end_matches(' ');
-    let after = &line[end..];
-    let after = after
+    let before = before
+        .strip_suffix("tests")
+        .or_else(|| before.strip_suffix("test"))
+        .map_or(before, |head| head.trim_end_matches(' '));
+    let rest = &line[end..];
+    let counted =
+        rest.starts_with("(s)") || line[start..end].ends_with('s') || &line[start..end] == "failed";
+    let after = rest
         .strip_prefix("(s)")
-        .unwrap_or(after)
+        .unwrap_or(rest)
         .trim_start_matches(' ');
     let after = after
         .strip_prefix([':', '='])
@@ -548,14 +554,15 @@ fn counts_zero(line: &str, at: usize) -> bool {
     before
         .strip_suffix('0')
         .is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_digit() || c == '.'))
-        || after.strip_prefix('0').is_some_and(|rest| {
-            let mut chars = rest.chars();
-            match chars.next() {
-                Some('.') => !chars.next().is_some_and(|c| c.is_ascii_digit()),
-                Some(c) => !c.is_ascii_digit(),
-                None => true,
-            }
-        })
+        || counted
+            && after.strip_prefix('0').is_some_and(|rest| {
+                let mut chars = rest.chars();
+                match chars.next() {
+                    Some('.') => !chars.next().is_some_and(|c| c.is_ascii_digit()),
+                    Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']'),
+                    None => true,
+                }
+            })
 }
 
 fn context(lines: &[&str], at: usize) -> std::ops::RangeInclusive<usize> {
@@ -915,12 +922,21 @@ mod tests {
             "0 errors, 0 warnings",
             "Failed: 0, Passed: 12",
             "failures=0",
+            "100% tests passed, 0 tests failed out of 12",
+            "Build succeeded with 0 Error(s)",
         ] {
             let real = log("d.log", &format!("{line}\nerror: probe failed\n"));
             assert_eq!(real.1, "error: probe failed", "{line}");
         }
-        for line in ["Executed 4 tests, 1 failure", "10 errors", "errors: 0.5"] {
-            let counted = log("e.log", &format!("{line}\n"));
+        for line in [
+            "Executed 4 tests, 1 failure",
+            "10 errors",
+            "errors: 0.5",
+            "AssertionError: 0 != 3",
+            "error: 0x80070005",
+            "Errors: 0x2",
+        ] {
+            let counted = log("e.log", &format!("{line}\nDone in 2s\n"));
             assert_eq!(counted.1, line);
         }
     }
