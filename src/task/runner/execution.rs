@@ -499,10 +499,7 @@ fn failure_signature(log: &Path) -> Option<(String, String)> {
     let text = without_ansi(&String::from_utf8_lossy(&fs::read(log).ok()?));
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let failing: Vec<usize> = (0..lines.len())
-        .filter(|&i| {
-            let lower = lines[i].to_ascii_lowercase();
-            lower.contains("error") || lower.contains("fail")
-        })
+        .filter(|&i| reports_failure(lines[i]))
         .collect();
     let chosen: std::collections::BTreeSet<usize> = if failing.is_empty() {
         let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].is_empty()).collect();
@@ -513,13 +510,52 @@ fn failure_signature(log: &Path) -> Option<(String, String)> {
     } else {
         failing.iter().flat_map(|&i| context(&lines, i)).collect()
     };
-    let first = excerpt(lines[*failing.first().or(chosen.first())?]);
+    let first = excerpt(lines[*failing.first().or(chosen.last())?]);
     let mut normalized: Vec<String> = chosen
         .iter()
         .map(|&i| without_volatile_numbers(lines[i]))
         .collect();
     normalized.sort();
     Some((sha256_hex(normalized.join("\n").as_bytes()), first))
+}
+
+fn reports_failure(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    ["error", "fail"].iter().any(|word| {
+        lower
+            .match_indices(word)
+            .any(|(at, _)| !counts_zero(&lower, at))
+    })
+}
+
+fn counts_zero(line: &str, at: usize) -> bool {
+    let start = line[..at]
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+        .len();
+    let end = line[at..]
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .map_or(line.len(), |len| at + len);
+    let before = line[..start].trim_end_matches(' ');
+    let after = &line[end..];
+    let after = after
+        .strip_prefix("(s)")
+        .unwrap_or(after)
+        .trim_start_matches(' ');
+    let after = after
+        .strip_prefix([':', '='])
+        .unwrap_or(after)
+        .trim_start_matches(' ');
+    before
+        .strip_suffix('0')
+        .is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_digit() || c == '.'))
+        || after.strip_prefix('0').is_some_and(|rest| {
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some('.') => !chars.next().is_some_and(|c| c.is_ascii_digit()),
+                Some(c) => !c.is_ascii_digit(),
+                None => true,
+            }
+        })
 }
 
 fn context(lines: &[&str], at: usize) -> std::ops::RangeInclusive<usize> {
@@ -843,6 +879,50 @@ mod tests {
         assert_eq!(quiet.1, "trailing whitespace in one.txt");
         fs::write(temp.path().join("e.log"), "\n\n").unwrap();
         assert!(failure_signature(&temp.path().join("e.log")).is_none());
+    }
+
+    #[test]
+    fn a_zero_count_is_not_the_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = |name: &str, tail: &str| {
+            let path = temp.path().join(name);
+            let text = format!(
+                "\nargs_generator: generated 1 file(s), deleted 0, skipped 0, errors 0.\n\n  0s freezed on 4162 inputs; a.dart\n  Built in 51s; wrote 3376 outputs.\n\nFound 59 YAML file(s)\n✓ Validation successful.\n\n{tail}"
+            );
+            fs::write(&path, text).unwrap();
+            failure_signature(&path).unwrap()
+        };
+        let three = log(
+            "a.log",
+            "Changed lib/repository.dart\nChanged test/a_test.dart\nChanged test/b_test.dart\nFormatted 28 files (3 changed) in 0.12 seconds.\n",
+        );
+        let two = log(
+            "b.log",
+            "Changed test/a_test.dart\nChanged test/b_test.dart\nFormatted 28 files (2 changed) in 0.11 seconds.\n",
+        );
+        let warning = log(
+            "c.log",
+            "Formatted 28 files (0 changed) in 0.11 seconds.\n\nAnalyzing test...\n\nwarning - a_test.dart:87:13 - This class is marked as '@immutable'\n\n1 issue found.\n",
+        );
+        assert_ne!(three.0, two.0);
+        assert_ne!(two.0, warning.0);
+        assert_ne!(three.0, warning.0);
+        for (_, summary) in [&three, &two, &warning] {
+            assert!(!summary.contains("errors 0"), "{summary}");
+        }
+        for line in [
+            "Executed 4 tests, 0 failures",
+            "0 errors, 0 warnings",
+            "Failed: 0, Passed: 12",
+            "failures=0",
+        ] {
+            let real = log("d.log", &format!("{line}\nerror: probe failed\n"));
+            assert_eq!(real.1, "error: probe failed", "{line}");
+        }
+        for line in ["Executed 4 tests, 1 failure", "10 errors", "errors: 0.5"] {
+            let counted = log("e.log", &format!("{line}\n"));
+            assert_eq!(counted.1, line);
+        }
     }
 
     #[test]
