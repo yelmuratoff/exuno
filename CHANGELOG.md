@@ -5,7 +5,7 @@
 ### Fixed
 
 - **Repeat detection works again with parallel test output.** The lines read around an error no longer include another test's `passed`, `ok` or `PASS` line, whose order changes from run to run under xcodebuild parallel testing, multi-threaded `cargo test`, Jest workers and `go test`. In 0.59.1 such a repeat went unnoticed until `--max-fixes`. GoogleTest `[       OK ]`, pytest `PASSED` and CTest `Passed` lines count as status lines too, colour codes in the log are ignored, and a line of code that merely contains the word `passed` stays in the context.
-- **A run that stops on its call limit or its spending allowance** no longer reports an `internal error`. `exuno task --help` lists these stops under exit code 1.
+- **A run that stops on its call limit, its spending allowance or its restart limit** no longer reports an `internal error`. When an agent keeps failing, the message gives its last failure and says the restart limit was reached. `exuno task --help` lists these stops under exit code 1.
 
 ## 0.59.1
 
