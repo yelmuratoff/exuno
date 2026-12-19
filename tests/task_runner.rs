@@ -605,6 +605,7 @@ fn the_same_verification_failure_stops_the_step_and_escalates_the_builder_first(
         ),
         "{stderr}"
     );
+    assert!(!stderr.contains("internal error"), "{stderr}");
     assert_eq!(f.state()["phase"], "blocked");
     let calls = fs::read_to_string(f.home.path().join("calls")).unwrap();
     let models: Vec<_> = calls
@@ -792,6 +793,7 @@ esac"#,
         stderr.contains("the builder reported a blocker: Vision is unavailable in the sandbox"),
         "{stderr}"
     );
+    assert!(!stderr.contains("internal error"), "{stderr}");
     assert_eq!(f.state()["phase"], "blocked");
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["calls"], 1);

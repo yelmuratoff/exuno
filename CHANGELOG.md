@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Repeat detection works again with parallel test output.** The lines read around an error no longer include another test's `passed`, `ok` or `PASS` line, whose order changes from run to run under xcodebuild parallel testing, multi-threaded `cargo test`, Jest workers and `go test`. In 0.59.1 such a repeat went unnoticed until `--max-fixes`.
+
 ## 0.59.1
 
 ### Fixed

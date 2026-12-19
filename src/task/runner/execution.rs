@@ -518,14 +518,25 @@ fn failure_signature(log: &Path) -> Option<(String, String)> {
 
 fn context(lines: &[&str], at: usize) -> std::ops::RangeInclusive<usize> {
     let mut start = at;
-    while at - start < CONTEXT_BEFORE && start > 0 && !lines[start - 1].is_empty() {
+    while at - start < CONTEXT_BEFORE && start > 0 && belongs(lines[start - 1]) {
         start -= 1;
     }
     let mut end = at;
-    while end - at < CONTEXT_AFTER && end + 1 < lines.len() && !lines[end + 1].is_empty() {
+    while end - at < CONTEXT_AFTER && end + 1 < lines.len() && belongs(lines[end + 1]) {
         end += 1;
     }
     start..=end
+}
+
+fn belongs(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    !(lower.is_empty()
+        || lower.contains("passed")
+        || lower.ends_with(" ok")
+        || lower.starts_with("ok ")
+        || lower.starts_with("pass ")
+        || lower.starts_with("--- pass")
+        || lower.contains(['✓', '✔']))
 }
 
 fn without_volatile_numbers(line: &str) -> String {
@@ -705,18 +716,41 @@ mod tests {
         );
         assert_eq!(first.0, again.0);
         assert_ne!(first.0, other.0);
-        assert_eq!(
-            log(
-                "iso-a.log",
-                "error: probe timed out at 2026-12-13T10:01:02.123Z\n"
-            )
-            .0,
-            log(
-                "iso-b.log",
-                "error: probe timed out at 2026-12-14T11:52:40.007Z\n"
-            )
-            .0,
-        );
+        let same = [
+            (
+                "error: probe timed out at 2026-12-13T10:01:02.123Z\n",
+                "error: probe timed out at 2026-12-14T11:52:40.007Z\n",
+            ),
+            (
+                "error[E0308]: mismatched types\n --> src/a.rs:4:9\n  |\n4 |     let x: i32 = \"a\";\n",
+                "error[E0308]: mismatched types\n --> src/a.rs:12:9\n  |\n12 |     let x: i32 = \"a\";\n",
+            ),
+            (
+                "Test case 'A.testOne()' passed on 'Clone 1' (0.1 seconds)\nerror: CanvasProbeTests.testVision() failed: unavailable\nTest case 'B.testTwo()' passed on 'Clone 2' (0.2 seconds)\n",
+                "Test case 'B.testTwo()' passed on 'Clone 2' (0.2 seconds)\nerror: CanvasProbeTests.testVision() failed: unavailable\nTest case 'C.testThree()' passed on 'Clone 1' (0.3 seconds)\n",
+            ),
+            (
+                "test a ... ok\ntest b ... ok\ntest c ... FAILED\ntest d ... ok\ntest e ... ok\n",
+                "test x ... ok\ntest c ... FAILED\ntest y ... ok\n",
+            ),
+            (
+                "PASS src/a.test.js\nFAIL src/math.test.js\n  ● math › adds\n",
+                "PASS src/b.test.js\nPASS src/c.test.js\nFAIL src/math.test.js\n  ● math › adds\n",
+            ),
+            (
+                "ok  \tpkg/a\t0.1s\n--- FAIL: TestParse (0.00s)\n--- PASS: TestLex (0.00s)\n",
+                "--- FAIL: TestParse (0.00s)\n--- PASS: TestRead (0.00s)\nok  \tpkg/b\t0.2s\n",
+            ),
+            (
+                "error: probe failed\n\nCompiled 12 files\n",
+                "error: probe failed\n\nCompiled 12 files, reused the cache\n",
+            ),
+        ];
+        for (index, (before, after)) in same.iter().enumerate() {
+            let before = log(&format!("s{index}.log"), before);
+            let after = log(&format!("t{index}.log"), after);
+            assert_eq!(before.0, after.0, "{}", before.1);
+        }
         let pairs = [
             (
                 "error[E0308]: mismatched types\n --> src/a.rs:4:9\n  |\n4 |     let x: i32 = \"a\";\n",
