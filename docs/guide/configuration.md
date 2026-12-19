@@ -9,7 +9,7 @@ Exuno reads two kinds of config. The project config, `.ai/exuno.yaml`, says whic
 Every key is optional. The ones you are most likely to touch:
 
 ```yaml
-exuno_version: "0.58.0"   # the pinned engine version, written by init
+exuno_version: "0.59.0"   # the pinned engine version, written by init
 outputs: committed        # or local: are generated files committed?
 
 tools:
