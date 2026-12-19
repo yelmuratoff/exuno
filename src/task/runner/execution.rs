@@ -339,7 +339,7 @@ impl Job {
         if restarts >= self.limits.max_restarts {
             self.data.pending = false;
             self.save()?;
-            return Err(Error::task_internal("child retry limit reached"));
+            return Err(Error::TaskStalled("child retry limit reached".into()));
         }
         self.data.restarts = restarts + 1;
         self.data.pending = false;
@@ -364,7 +364,7 @@ impl Job {
             }
             let calls = self.data.calls;
             if calls >= self.limits.max_calls {
-                return Err(Error::task_internal("agent call limit reached"));
+                return Err(Error::TaskStalled("agent call limit reached".into()));
             }
             let remaining = self.data.remaining;
             let future = state
@@ -382,7 +382,7 @@ impl Job {
             };
             let cap = remaining / slots.max(reserve);
             if self.data.host == "claude" && cap == 0 {
-                return Err(Error::task_internal("approved budget exhausted"));
+                return Err(Error::TaskStalled("approved budget exhausted".into()));
             }
             self.data.remaining = remaining - cap;
             self.data.calls = calls + 1;
@@ -490,7 +490,7 @@ fn blocker(report: &str) -> Option<String> {
 }
 
 fn failure_signature(log: &Path) -> Option<(String, String)> {
-    let text = String::from_utf8_lossy(&fs::read(log).ok()?).into_owned();
+    let text = without_ansi(&String::from_utf8_lossy(&fs::read(log).ok()?));
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let failing: Vec<usize> = (0..lines.len())
         .filter(|&i| {
@@ -528,10 +528,32 @@ fn context(lines: &[&str], at: usize) -> std::ops::RangeInclusive<usize> {
     start..=end
 }
 
+fn without_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next_if_eq(&'[').is_some() {
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn belongs(line: &str) -> bool {
     let lower = line.to_lowercase();
     !(lower.is_empty()
-        || lower.contains("passed")
+        || line.contains("PASSED")
+        || line.contains(" Passed ")
+        || (lower.starts_with("test case") && lower.contains("' passed"))
+        || lower.starts_with("[       ok ]")
         || lower.ends_with(" ok")
         || lower.starts_with("ok ")
         || lower.starts_with("pass ")
@@ -745,6 +767,26 @@ mod tests {
                 "error: probe failed\n\nCompiled 12 files\n",
                 "error: probe failed\n\nCompiled 12 files, reused the cache\n",
             ),
+            (
+                "[       OK ] A.one (1 ms)\nb.cc:4: Failure\n[  FAILED  ] B.two (0 ms)\n[       OK ] C.three (2 ms)\n",
+                "[       OK ] D.four (1 ms)\nb.cc:4: Failure\n[  FAILED  ] B.two (0 ms)\n[       OK ] E.five (2 ms)\n",
+            ),
+            (
+                "tests/a.py::test_a PASSED [ 50%]\ntests/a.py::test_b FAILED [100%]\n",
+                "tests/a.py::test_c PASSED [ 33%]\ntests/a.py::test_b FAILED [100%]\n",
+            ),
+            (
+                "1/3 Test #1: lex ......   Passed    0.01 sec\n2/3 Test #2: parse ....***Failed    0.02 sec\n",
+                "1/3 Test #3: read .....   Passed    0.01 sec\n2/3 Test #2: parse ....***Failed    0.02 sec\n",
+            ),
+            (
+                "test a ... \x1b[32mok\x1b[0m\ntest c ... \x1b[31mFAILED\x1b[0m\ntest d ... \x1b[32mok\x1b[0m\n",
+                "test x ... \x1b[32mok\x1b[0m\ntest c ... \x1b[31mFAILED\x1b[0m\n",
+            ),
+            (
+                "\x1b[1m\x1b[31merror\x1b[0m: probe failed\n",
+                "error: probe failed\n",
+            ),
         ];
         for (index, (before, after)) in same.iter().enumerate() {
             let before = log(&format!("s{index}.log"), before);
@@ -779,6 +821,10 @@ mod tests {
             (
                 "error: unused value\nerror: unused value\nerror: unused value\n",
                 "error: unused value\nerror: unused value\n",
+            ),
+            (
+                "error[E0308]: mismatched types\n4 |     assert!(passed);\n5 |     let x: i32 = \"a\";\n",
+                "error[E0308]: mismatched types\n4 |     assert!(passed);\n5 |     let y: u8 = 1.5;\n",
             ),
         ];
         for (index, (before, after)) in pairs.iter().enumerate() {

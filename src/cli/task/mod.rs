@@ -120,7 +120,7 @@ pub const HELP: Help = Help {
                 ("0", "Success"),
                 (
                     "1",
-                    "Internal error, unreadable state.json, or unsupported schema version",
+                    "Internal error, unreadable state.json, unsupported schema version, or a run that stopped on a limit, a repeated failure or a builder's BLOCKED",
                 ),
                 ("2", "Usage error"),
                 ("3", "Illegal transition"),
