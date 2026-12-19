@@ -616,6 +616,10 @@ fn a_title_is_checked_as_the_subject_its_checkpoint_gets() {
     assert!(stderr.contains("Task 1: Add one"), "{stderr}");
     assert!(stderr.contains("Change-Id: I123"), "{stderr}");
     assert!(!f.scratch_left());
+    f.commit_msg_hook("rm -f \"$1\"");
+    let refused = f.cmd().args(["approve", "plan"]).assert().code(2);
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("removes the message file"), "{stderr}");
 }
 
 #[test]
@@ -699,7 +703,9 @@ fn renaming_a_checkpoint_needs_a_blocked_task_and_a_commit_still_to_make() {
     f.cmd().arg("resume").assert().success();
     f.limit_subjects(10);
     f.run().assert().failure();
-    f.repo.git(&["commit", "--allow-empty", "-qm", "Manual"]);
+    f.commit_msg_hook(
+        "if [ \"$subject\" = One ]; then\n  git update-ref HEAD \"$(git commit-tree -p HEAD -m moved 'HEAD^{tree}')\"\nfi",
+    );
     let stderr = rename("One");
     assert!(stderr.contains("no longer starts from HEAD"), "{stderr}");
 }

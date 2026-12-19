@@ -236,7 +236,12 @@ pub(super) fn hook_refusal(
 ) -> Result<Option<String>, Error> {
     let scratch = dir.join(format!("commit-msg-check.{}", std::process::id()));
     let written = format!("{subject}\n");
-    fs::write(&scratch, &written).map_err(Error::task_internal)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&scratch)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, written.as_bytes()))
+        .map_err(Error::task_internal)?;
     let path = scratch.to_string_lossy();
     let ran = git(
         root,
@@ -252,14 +257,17 @@ pub(super) fn hook_refusal(
     }
     let ran = ran?;
     if ran.status.success() {
-        return Ok(after
-            .filter(|text| text.trim() != written.trim())
-            .map(|text| {
-                format!(
-                    "the hook rewrites the message to \"{}\", and a supervised checkpoint commits its subject unchanged",
-                    text.trim()
-                )
-            }));
+        return Ok(match after {
+            None => Some(
+                "the hook removes the message file, so git commit could not read the subject"
+                    .into(),
+            ),
+            Some(text) if text.trim() != written.trim() => Some(format!(
+                "the hook rewrites the message to \"{}\", and a supervised checkpoint commits its subject unchanged",
+                text.trim()
+            )),
+            Some(_) => None,
+        });
     }
     let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
     if said.contains("'hook' is not a git command") {
@@ -340,5 +348,24 @@ impl Checkpoint<'_> {
             ),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_check_never_writes_through_a_planted_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q"], None).unwrap().status.success());
+        let target = temp.path().join("target");
+        fs::write(&target, "keep\n").unwrap();
+        let link = repo.join(format!("commit-msg-check.{}", std::process::id()));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(hook_refusal(&repo, &repo, "Add one").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
     }
 }

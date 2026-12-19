@@ -52,14 +52,14 @@ pub fn rename_checkpoint(
     else {
         return Err(unfinished());
     };
-    if head(&repo)? != intent.parent {
-        return Err(Error::TaskUsage(format!(
-            "task {id}'s checkpoint no longer starts from HEAD; resume, then run, and the runner checks what was committed"
-        )));
-    }
     if let Some(said) = checkpoint::hook_refusal(&repo, bundle.dir(), message)? {
         return Err(Error::TaskUsage(format!(
             "the commit-msg hook refuses this subject:\n{said}"
+        )));
+    }
+    if head(&repo)? != intent.parent {
+        return Err(Error::TaskUsage(format!(
+            "task {id}'s checkpoint no longer starts from HEAD; resume, then run, and the runner checks what was committed"
         )));
     }
     intent.message = message.to_owned();
