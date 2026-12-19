@@ -637,6 +637,10 @@ fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
     let refused = f.run().assert().failure();
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
     assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
+    assert!(
+        stderr.contains("exuno task checkpoint --task 1 --message <subject>"),
+        "{stderr}"
+    );
     assert_eq!(f.state()["phase"], "blocked");
     for (task, message, reason) in [
         ("2", "Two", "task 2 has no unfinished checkpoint"),
@@ -665,6 +669,39 @@ fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
         String::from_utf8_lossy(&log.stdout),
         "Add two\nOne\nInitial\n"
     );
+}
+
+#[test]
+fn renaming_a_checkpoint_needs_a_blocked_task_and_a_commit_still_to_make() {
+    let f = Fixture::with_plan(
+        "100",
+        false,
+        "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n",
+    );
+    let rename = |message: &str| {
+        let refused = f
+            .cmd()
+            .args(["checkpoint", "--task", "1", "--message", message])
+            .assert()
+            .code(2);
+        String::from_utf8_lossy(&refused.get_output().stderr).into_owned()
+    };
+    let plan = fs::read_to_string(f.bundle.join("plan.md")).unwrap();
+    fs::write(f.bundle.join("plan.md"), "### Task 1: Changed\nBody\n").unwrap();
+    assert!(rename("One").contains("checkpoint needs --paths"));
+    assert_eq!(f.state()["phase"], "executing");
+    fs::write(f.bundle.join("plan.md"), &plan).unwrap();
+    f.cmd()
+        .args(["block", "--reason", "wait"])
+        .assert()
+        .success();
+    assert!(rename("One").contains("task 1 has no unfinished checkpoint"));
+    f.cmd().arg("resume").assert().success();
+    f.limit_subjects(10);
+    f.run().assert().failure();
+    f.repo.git(&["commit", "--allow-empty", "-qm", "Manual"]);
+    let stderr = rename("One");
+    assert!(stderr.contains("no longer starts from HEAD"), "{stderr}");
 }
 
 #[test]

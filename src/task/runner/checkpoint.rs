@@ -24,10 +24,11 @@ pub fn rename_checkpoint(
     message: &str,
 ) -> Result<Output, Error> {
     let bundle = Bundle::resolve(call)?;
-    let state = lifecycle::load_guarded(&bundle)?.into_ready()?;
-    if !state.supervised() || state.phase != Phase::Blocked {
+    let stored = bundle.load()?;
+    if !stored.supervised() || stored.phase != Phase::Blocked {
         return Err(Error::TaskUsage("checkpoint needs --paths".into()));
     }
+    let state = lifecycle::load_guarded(&bundle)?.into_ready()?;
     let message = message.trim();
     if message.is_empty() {
         return Err(Error::TaskUsage("--message must not be empty".into()));
@@ -37,12 +38,12 @@ pub fn rename_checkpoint(
         .map_err(Error::task_internal)?;
     let dir = bundle.dir().canonicalize().map_err(Error::task_internal)?;
     let root = registry(home)?;
-    let _guard = lock(&root.join(identity(&repo)).with_extension("lock"))?;
     let file = root.join(identity(&dir)).with_extension("json");
     let unfinished = || Error::TaskUsage(format!("task {id} has no unfinished checkpoint"));
     if !file.try_exists().map_err(Error::task_internal)? {
         return Err(unfinished());
     }
+    let _guard = lock(&root.join(identity(&repo)).with_extension("lock"))?;
     let mut data = read(&file)?;
     let Some(intent) = data
         .intent
@@ -51,6 +52,11 @@ pub fn rename_checkpoint(
     else {
         return Err(unfinished());
     };
+    if head(&repo)? != intent.parent {
+        return Err(Error::TaskUsage(format!(
+            "task {id}'s checkpoint no longer starts from HEAD; resume, then run, and the runner checks what was committed"
+        )));
+    }
     if let Some(said) = checkpoint::hook_refusal(&repo, bundle.dir(), message)? {
         return Err(Error::TaskUsage(format!(
             "the commit-msg hook refuses this subject:\n{said}"
@@ -72,7 +78,7 @@ pub fn rename_checkpoint(
     )?;
     Ok(Output {
         kind: "checkpoint",
-        data: json!({ "task": id, "message": message }),
+        data: json!({ "task": id, "message": message, "result": "renamed" }),
         text: format!("task {id} will be committed as \"{message}\"; resume, then run"),
         code: 0,
     })
@@ -177,7 +183,12 @@ impl Job {
             {
                 return Err(mismatch());
             }
-            checkpoint::commit_index(&self.repo, &message, None)?;
+            checkpoint::commit_index(&self.repo, &message, None).map_err(|error| match error {
+                Error::TaskInternal(text) => Error::TaskInternal(format!(
+                    "{text}\nif the commit-msg hook refused the subject, give the checkpoint one it accepts with `exuno task checkpoint --task {id} --message <subject>`, then resume"
+                )),
+                other => other,
+            })?;
         }
         let current = head(&self.repo)?;
         let out = git(
