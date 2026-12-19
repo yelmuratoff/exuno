@@ -388,6 +388,28 @@ fn a_run_registered_before_role_models_takes_a_model_without_losing_its_progress
 }
 
 #[test]
+fn a_run_registered_before_repeat_detection_finishes_after_reapproval() {
+    let f = Fixture::with_plan("100", false, "### Task 1: Add one\n### Task 2: Add two\n");
+    f.stub_logging_calls("exit 1");
+    f.run().assert().failure();
+    assert_eq!(f.state()["phase"], "blocked");
+    let mut job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
+    let record = job.as_object_mut().unwrap();
+    for field in ["findings", "failure", "repeats", "held"] {
+        record.remove(field).unwrap();
+    }
+    fs::write(f.job(), serde_json::to_vec(&job).unwrap()).unwrap();
+    f.stub_logging_calls("echo two > two.txt");
+    f.cmd()
+        .args(["supervise", "--host", "claude", "--budget-cents", "101"])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    f.run().assert().success();
+    assert_eq!(f.state()["phase"], "awaiting_push_approval");
+}
+
+#[test]
 fn over_budget_result_stops_without_another_dispatch() {
     let f = Fixture::new();
     f.stub(r#"echo '{"type":"result","subtype":"success","is_error":false,"session_id":"x","result":"ok","total_cost_usd":0.21}'
@@ -574,12 +596,12 @@ fn the_same_verification_failure_stops_the_step_and_escalates_the_builder_first(
         &["--builder-model", "sonnet", "--final-review-model", "opus"],
         REJECT_BAD,
     );
-    stub_bad_builds(&f, "attempt-$n");
+    stub_bad_builds(&f, "attempt $n");
     let result = f.run().assert().failure();
     let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
     assert!(
         stderr.contains(
-            "verification failed the same way 3 times in a row (error: bad.txt holds attempt-"
+            "verification failed the same way 3 times in a row (error: bad.txt holds attempt "
         ),
         "{stderr}"
     );
@@ -664,6 +686,95 @@ esac"#,
     assert!(stderr.contains("still failing after 1 fixes"), "{stderr}");
     let job: Value = serde_json::from_slice(&fs::read(f.job()).unwrap()).unwrap();
     assert_eq!(job["findings"], "CHANGES\nSecond finding.");
+}
+
+fn raise_max_fixes(f: &Fixture, max: &str) {
+    f.cmd()
+        .args([
+            "supervise",
+            "--host",
+            "claude",
+            "--budget-cents",
+            "100",
+            "--max-fixes",
+            max,
+        ])
+        .assert()
+        .success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+}
+
+#[test]
+fn findings_at_the_fix_limit_go_to_a_builder_once_the_limit_is_raised() {
+    let f = Fixture::with_limits("100", false, "### Task 1: Add one\n", &["--max-fixes", "1"]);
+    f.stub(
+        r#"case "$prompt" in
+  *"Independent reviewer."*)
+    n=$(cat "$HOME/reviews" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/reviews"
+    case "$n" in 1) result='CHANGES\nFirst finding.' ;; 2) result='CHANGES\nSecond finding.' ;; *) result=APPROVED ;; esac ;;
+  *"Scope: task 1 only"*) echo one > one.txt ;;
+  *) exit 20 ;;
+esac"#,
+    );
+    f.run().assert().failure();
+    let job = || serde_json::from_slice::<Value>(&fs::read(f.job()).unwrap()).unwrap();
+    let blocked = job()["sessions"].as_array().unwrap().len();
+
+    f.cmd().arg("resume").assert().success();
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(stderr.contains("still failing after 1 fixes"), "{stderr}");
+    assert!(!stderr.contains("internal error"), "{stderr}");
+    assert_eq!(job()["sessions"].as_array().unwrap().len(), blocked);
+
+    raise_max_fixes(&f, "2");
+    f.run().assert().success();
+    let prompts: Vec<_> = job()["sessions"].as_array().unwrap()[blocked..]
+        .iter()
+        .map(|s| f.prompt(s))
+        .collect();
+    assert!(
+        !prompts[0].starts_with("Independent reviewer.")
+            && prompts[0].contains("This is fix 2 of at most 2")
+            && prompts[0].contains("Feedback: CHANGES\nSecond finding."),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains("Earlier findings for this scope:\nCHANGES\nSecond finding.\n"),
+        "{}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn a_repeat_at_the_fix_limit_gets_a_new_build_once_the_limit_is_raised() {
+    let f = Fixture::with_verify(
+        "100",
+        false,
+        "### Task 1: One\n",
+        &["--max-fixes", "1"],
+        REJECT_BAD,
+    );
+    stub_bad_builds(&f, "same");
+    f.run().assert().failure();
+    let builds = || {
+        fs::read_to_string(f.home.path().join("calls"))
+            .unwrap()
+            .lines()
+            .filter(|call| call.starts_with("build"))
+            .count()
+    };
+    assert_eq!(builds(), 2);
+
+    raise_max_fixes(&f, "3");
+    let result = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr).into_owned();
+    assert!(
+        stderr.contains("verification failed the same way 3 times in a row"),
+        "{stderr}"
+    );
+    assert_eq!(builds(), 3);
 }
 
 #[test]

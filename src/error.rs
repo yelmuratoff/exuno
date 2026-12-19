@@ -28,6 +28,8 @@ pub enum Error {
     Config(String),
     #[error("internal error: {0}")]
     TaskInternal(String),
+    #[error("{0}")]
+    TaskStalled(String),
     #[error("Claude exceeded the reserved budget")]
     TaskBudgetExceeded { cents: u32 },
     #[error("agent authentication failed. Sign in to the selected host and resume the task")]
@@ -73,6 +75,7 @@ impl Error {
             | Self::UnsafeOutput { .. }
             | Self::Config(_)
             | Self::TaskInternal(_)
+            | Self::TaskStalled(_)
             | Self::TaskBudgetExceeded { .. }
             | Self::TaskAuthentication
             | Self::TaskCorruptState { .. }
@@ -104,6 +107,7 @@ mod tests {
     #[test]
     fn exit_codes_match_the_task_contract() {
         assert_eq!(Error::task_internal("x").exit_code(), 1);
+        assert_eq!(Error::TaskStalled("x".into()).exit_code(), 1);
         assert_eq!(Error::TaskAuthentication.exit_code(), 1);
         assert_eq!(Error::TaskUsage("x".into()).exit_code(), 2);
         assert_eq!(Error::TaskIllegalTransition("x".into()).exit_code(), 3);
@@ -140,6 +144,10 @@ mod tests {
         assert_eq!(
             Error::task_internal("disk full").to_string(),
             "internal error: disk full"
+        );
+        assert_eq!(
+            Error::TaskStalled("still failing".into()).to_string(),
+            "still failing"
         );
     }
 }

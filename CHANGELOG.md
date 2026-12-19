@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Raising `--max-fixes` on a task stopped at its fix limit** now sends the last failure or review findings to a builder. Before, the next run checked the unchanged tree again: a repeated failure could block it with no new attempt, and a reviewer could approve findings nobody had fixed.
+- **Repeat detection** reads the lines around each error, so two different compiler errors or failing tests no longer count as one repeat. It also ignores ISO 8601 timestamps and keeps numbers in names such as `login-2.spec.ts` and `TestParse/#01`.
+- **A task that stops on a repeat, a builder's `BLOCKED` or the fix limit** no longer reports it as an `internal error`.
+
 ## 0.59.0
 
 ### Changed

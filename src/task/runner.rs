@@ -186,6 +186,8 @@ struct Record {
     failure: Option<String>,
     #[serde(default)]
     repeats: u64,
+    #[serde(default)]
+    held: bool,
 }
 
 struct Job {
@@ -492,6 +494,7 @@ impl Record {
             findings: None,
             failure: None,
             repeats: 0,
+            held: false,
         })
     }
 }
