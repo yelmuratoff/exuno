@@ -419,8 +419,6 @@ pub(super) fn approve_plan_with_calls(
     })
 }
 
-pub(super) const SUBJECT_SCRATCH: &str = "commit-msg-check";
-
 /// Refuses the plan when the repository's `commit-msg` hook refuses a title
 /// the runner will use as a checkpoint subject.
 fn check_titles<'a>(
@@ -428,11 +426,11 @@ fn check_titles<'a>(
     titles: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), Error> {
     let root = repo_root(bundle.dir())?;
-    let scratch = bundle.dir().join(SUBJECT_SCRATCH);
     let mut refused = Vec::new();
     for (id, title) in titles {
-        if let Some(said) = super::checkpoint::hook_refusal(&root, &scratch, title)? {
-            refused.push(format!("Task {id}: {}\n{said}", title.trim()));
+        let subject = super::checkpoint::subject(id, title);
+        if let Some(said) = super::checkpoint::hook_refusal(&root, bundle.dir(), &subject)? {
+            refused.push(format!("Task {id}: {subject}\n{said}"));
         }
     }
     if refused.is_empty() {

@@ -51,8 +51,7 @@ pub fn rename_checkpoint(
     else {
         return Err(unfinished());
     };
-    let scratch = bundle.dir().join(lifecycle::SUBJECT_SCRATCH);
-    if let Some(said) = checkpoint::hook_refusal(&repo, &scratch, message)? {
+    if let Some(said) = checkpoint::hook_refusal(&repo, bundle.dir(), message)? {
         return Err(Error::TaskUsage(format!(
             "the commit-msg hook refuses this subject:\n{said}"
         )));
@@ -157,11 +156,7 @@ impl Job {
         if intent.parent != self.data.head || intent.paths.is_empty() {
             return Err(mismatch());
         }
-        let message = if intent.message.is_empty() {
-            format!("Task {id}")
-        } else {
-            intent.message.clone()
-        };
+        let message = checkpoint::subject(id, &intent.message);
         if head(&self.repo)? == intent.parent {
             if self.paths()? != intent.paths
                 || self.worktree(&intent.parent, &intent.paths)? != intent.tree

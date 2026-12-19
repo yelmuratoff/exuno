@@ -219,24 +219,47 @@ pub(super) fn stage(root: &Path, relative: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Runs the repository's `commit-msg` hook on `subject`, written to `scratch`,
-/// and returns the hook's output when it refuses the subject.
+/// The subject a supervised checkpoint of task `id` commits under.
+pub(super) fn subject(id: &str, title: &str) -> String {
+    match title.trim() {
+        "" => format!("Task {id}"),
+        title => title.to_owned(),
+    }
+}
+
+/// Runs the repository's `commit-msg` hook on `subject`, written to a scratch
+/// file in `dir`, and returns why it refuses the subject or would rewrite it.
 pub(super) fn hook_refusal(
     root: &Path,
-    scratch: &Path,
+    dir: &Path,
     subject: &str,
 ) -> Result<Option<String>, Error> {
-    fs::write(scratch, format!("{}\n", subject.trim())).map_err(Error::task_internal)?;
+    let scratch = dir.join(format!("commit-msg-check.{}", std::process::id()));
+    let written = format!("{subject}\n");
+    fs::write(&scratch, &written).map_err(Error::task_internal)?;
     let path = scratch.to_string_lossy();
     let ran = git(
         root,
         &["hook", "run", "--ignore-missing", "commit-msg", "--", &path],
         None,
     );
-    fs::remove_file(scratch).map_err(Error::task_internal)?;
+    let after = fs::read_to_string(&scratch).ok();
+    match fs::remove_file(&scratch) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(Error::task_internal(error));
+        }
+        _ => {}
+    }
     let ran = ran?;
     if ran.status.success() {
-        return Ok(None);
+        return Ok(after
+            .filter(|text| text.trim() != written.trim())
+            .map(|text| {
+                format!(
+                    "the hook rewrites the message to \"{}\", and a supervised checkpoint commits its subject unchanged",
+                    text.trim()
+                )
+            }));
     }
     let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
     if said.contains("'hook' is not a git command") {

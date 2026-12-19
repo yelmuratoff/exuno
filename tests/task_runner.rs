@@ -76,15 +76,29 @@ esac"#,
 
     /// Installs a commit-msg hook that refuses a subject longer than `max` characters.
     fn limit_subjects(&self, max: usize) {
+        self.commit_msg_hook(&format!(
+            "if [ ${{#subject}} -gt {max} ]; then\n  echo \"commit-msg: the subject has ${{#subject}} characters\" >&2\n  exit 1\nfi"
+        ));
+    }
+
+    /// Installs a commit-msg hook that runs `body` with the message's first line in `$subject`.
+    fn commit_msg_hook(&self, body: &str) {
         let hook = self.repo.join(".git/hooks/commit-msg");
         fs::write(
             &hook,
-            format!(
-                "#!/bin/sh\nsubject=$(head -n 1 \"$1\")\nif [ ${{#subject}} -gt {max} ]; then\n  echo \"commit-msg: the subject has ${{#subject}} characters\" >&2\n  exit 1\nfi\n"
-            ),
+            format!("#!/bin/sh\nsubject=$(head -n 1 \"$1\")\n{body}\n"),
         )
         .unwrap();
         fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn scratch_left(&self) -> bool {
+        fs::read_dir(&self.bundle).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("commit-msg-check")
+        })
     }
 
     fn stub(&self, body: &str) {
@@ -570,7 +584,7 @@ fn a_title_the_commit_msg_hook_refuses_stops_the_plan_before_any_work() {
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
     assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
     assert!(stderr.contains("the subject has 19 characters"), "{stderr}");
-    assert!(!fs::exists(f.bundle.join("commit-msg-check")).unwrap());
+    assert!(!f.scratch_left());
     assert!(!stderr.contains("Task 1"), "{stderr}");
     assert_eq!(f.state()["phase"], "planning");
     let short = "### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n";
@@ -581,6 +595,27 @@ fn a_title_the_commit_msg_hook_refuses_stops_the_plan_before_any_work() {
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
     assert!(stderr.contains("Task 2: Add the second file"), "{stderr}");
     assert_eq!(f.state()["phase"], "awaiting_plan_approval");
+}
+
+#[test]
+fn a_title_is_checked_as_the_subject_its_checkpoint_gets() {
+    let plan = "### Task 1\nFirst body\n### Task 2: Add two\nSecond body\n";
+    let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
+    f.commit_msg_hook(
+        "if [ -z \"$subject\" ]; then\n  echo \"commit-msg: empty subject\" >&2\n  exit 1\nfi",
+    );
+    f.cmd().arg("submit-plan").assert().success();
+    f.commit_msg_hook("printf '\\nChange-Id: I123\\n' >> \"$1\"");
+    fs::write(
+        f.bundle.join("plan.md"),
+        "### Task 1: Add one\nFirst body\n### Task 2: Add two\nSecond body\n",
+    )
+    .unwrap();
+    let refused = f.cmd().args(["approve", "plan"]).assert().code(2);
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("Task 1: Add one"), "{stderr}");
+    assert!(stderr.contains("Change-Id: I123"), "{stderr}");
+    assert!(!f.scratch_left());
 }
 
 #[test]
