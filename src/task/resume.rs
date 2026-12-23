@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::paths::DiskText;
-use crate::task::bundle::Bundle;
+use crate::task::bundle::{Bundle, repo_root};
+use crate::task::checkpoint::{current_branch, is_protected};
 use crate::task::clock;
 use crate::task::lifecycle::load_guarded;
 use crate::task::state::{Phase, State, TaskStatus};
@@ -128,7 +129,15 @@ fn blocked_reason(bundle: &Bundle) -> String {
     }
 }
 
-fn uncommitted_done(state: &State) -> Option<String> {
+/// Where `HEAD` is when `checkpoint` would refuse to commit there.
+fn uncommittable_head(bundle: &Bundle) -> Option<String> {
+    match current_branch(&repo_root(bundle.dir()).ok()?).ok()? {
+        None => Some("a detached HEAD".to_owned()),
+        Some(branch) => is_protected(&branch).then_some(branch),
+    }
+}
+
+fn uncommitted_done(state: &State, bundle: &Bundle) -> Option<String> {
     let task = state
         .tasks
         .iter()
@@ -139,9 +148,15 @@ fn uncommitted_done(state: &State) -> Option<String> {
     } else {
         clip(task.title.trim(), TITLE_BYTES)
     };
-    Some(format!(
-        "Checkpoint task {id}: exuno task checkpoint --task {id} --message \"{subject}\" --paths <files task {id} changed>"
-    ))
+    let step = format!(
+        "task {id}: exuno task checkpoint --task {id} --message \"{subject}\" --paths <files task {id} changed>"
+    );
+    Some(match uncommittable_head(bundle) {
+        Some(place) => format!(
+            "Switch to a feature branch with \"git switch -c <branch>\", because exuno task does not commit on {place}. Then checkpoint {step}"
+        ),
+        None => format!("Checkpoint {step}"),
+    })
 }
 
 fn push_step(state: &State, bundle: &Bundle, dir: &str) -> String {
@@ -203,7 +218,7 @@ pub(crate) fn next_command(state: &State, bundle: &Bundle, dir: &str) -> String 
         }
     }
     if matches!(state.phase, Phase::Executing | Phase::AwaitingPushApproval)
-        && let Some(step) = uncommitted_done(state)
+        && let Some(step) = uncommitted_done(state, bundle)
     {
         return step;
     }

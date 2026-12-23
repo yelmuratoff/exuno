@@ -1580,6 +1580,7 @@ fn last_line(text: &str) -> &str {
 #[test]
 fn resume_context_asks_to_checkpoint_an_uncommitted_done_task_first() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = verified_bundle(&repo, "rcheckpoint", PASS);
     done_task(&dir, "1");
     assert!(run(&dir, &["next"]).status.success());
@@ -1605,8 +1606,37 @@ fn resume_context_asks_to_checkpoint_an_uncommitted_done_task_first() {
 }
 
 #[test]
+fn resume_context_leaves_a_branch_that_refuses_checkpoints_first() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rprotected", PASS);
+    done_task(&dir, "1");
+    let next = |place: &str| {
+        format!(
+            "Next: Switch to a feature branch with \"git switch -c <branch>\", because exuno task does not commit on {place}. Then checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+        )
+    };
+    assert_eq!(last_line(&resume_text(&dir)), next("main"));
+
+    repo.git(&["tag", "main"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("main"));
+
+    repo.git(&["switch", "--quiet", "-c", "master"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("master"));
+
+    repo.git(&["switch", "--quiet", "--detach"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("a detached HEAD"));
+
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+    );
+}
+
+#[test]
 fn resume_context_sections_in_order() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = verified_bundle(&repo, "rsections", PASS);
     fs::write(
         dir.join("spec.md"),
@@ -3075,6 +3105,7 @@ fn hook_stop_holds_each_session_on_its_own_bundle() {
 #[test]
 fn hook_stop_combines_the_handoff_nudge_with_the_hold() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = owned_bundle(&repo, "both", "s-one");
     let scratch = tempfile::tempdir().unwrap();
     let big = transcript_with(&scratch, 230_000);
@@ -3929,6 +3960,77 @@ fn host_hook_stop_counts_background_agents_on_claude_only() {
         "block"
     );
     assert_eq!(response(&stop_with("codex", agents))["decision"], "block");
+}
+
+fn stop_event(repo: &Project, tasks: Value) -> String {
+    let mut event = payload("claude-stop", repo.path());
+    event["session_id"] = Value::from("s-one");
+    event["transcript_path"] = Value::Null;
+    event["background_tasks"] = tasks;
+    event.to_string()
+}
+
+#[test]
+fn host_hook_stop_waits_for_a_background_verify_or_run() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "waits", "s-one");
+    for command in [
+        "exuno task verify",
+        "exuno task run --bundle \"/work/b\"",
+        "cd /work && /opt/bin/exuno task --bundle /work/b verify --timeout 900 2>&1 | tail -5",
+        "\"C:\\\\bin\\\\exuno.exe\" task verify",
+        "exuno task --bundle=/work/b run; echo \"exit $?\"",
+    ] {
+        let tasks = serde_json::json!([
+            { "type": "shell", "command": "npm start" },
+            { "type": "shell", "command": command },
+        ]);
+        silent(&host_hook("claude", &stop_event(&repo, tasks)), command);
+    }
+    assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
+}
+
+#[test]
+fn host_hook_stop_holds_once_while_another_command_runs_in_the_background() {
+    for task in [
+        serde_json::json!({ "type": "shell", "command": "npm run dev" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task status && npm run verify" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; npm run dev" }),
+        serde_json::json!({ "type": "shell", "command": "npm run dev & exuno task verify" }),
+        serde_json::json!({ "type": "shell", "command": "echo \"$(sleep 3600); exuno task verify\"" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify --timeout `serve`" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify | tee >(serve)" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; tail -f app.log" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; tail '-f' app.log" }),
+        serde_json::json!({ "type": "shell", "command": format!("exuno task verify; echo {}", "x".repeat(976)) }),
+        serde_json::json!({ "type": "shell", "command": format!("exuno task verify; echo {}", "🙂".repeat(488)) }),
+        serde_json::json!({ "type": "shell", "command": "while ! exuno task verify; do sleep 60; done" }),
+        serde_json::json!({ "type": "shell", "command": "rg \"exuno task run\" ." }),
+        serde_json::json!({ "type": "shell", "command": "exuno task block --reason \"cannot run\"" }),
+        serde_json::json!({ "type": "shell" }),
+        serde_json::json!({ "type": "monitor", "command": "tail -f build.log" }),
+    ] {
+        let repo = temp_repo();
+        let dir = owned_bundle(&repo, "server", "s-one");
+        let busy = stop_event(&repo, serde_json::json!([task]));
+
+        assert_eq!(
+            response(&host_hook("claude", &busy))["reason"],
+            format!(
+                "{}If you are waiting for a background command to finish, end the turn again: its exit wakes this session.",
+                hold_text(&dir, 0, FIRST_STEP)
+            ),
+            "{task}"
+        );
+        silent(&host_hook("claude", &busy), "the second stop");
+
+        let idle = stop_event(&repo, serde_json::json!([]));
+        assert_eq!(
+            response(&host_hook("claude", &idle))["reason"],
+            hold_text(&dir, 0, FIRST_STEP).trim_end_matches('\n'),
+            "{task}"
+        );
+    }
 }
 
 #[test]

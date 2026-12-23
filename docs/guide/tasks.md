@@ -131,7 +131,7 @@ All three run `exuno task hook claude` or `exuno task hook codex`. On macOS, a h
 | --- | --- | --- |
 | SessionStart | A session starts, resumes, is cleared, is compacted, or is forked | Hands the agent the state of the active task, or one line that names it |
 | PreToolUse | Before a shell command (`Bash` and `PowerShell` on Claude Code, `Bash` on Codex) | Looks for a `git push`. While a task is executing, waits for push approval, or waits for you to approve a changed plan, both hosts refuse direct pushes for supervised tasks. For legacy bundles Claude Code asks and Codex refuses. A task blocked in one of those phases keeps the check until it is resumed and finished, or abandoned |
-| Stop | The agent is about to end its turn | Holds the owning session during execution and finalization for up to three stops without a state change. It releases at either approval and while blocked. Supervised children return directly to the runner |
+| Stop | The agent is about to end its turn | Holds the owning session during execution and finalization for up to three stops without a state change. On Claude Code it lets the session wait for a background agent, `exuno task verify` or `exuno task run`, and holds only once while another background command runs. It releases at either approval and while blocked. Supervised children return directly to the runner |
 
 With no bundle in the repository, the hooks say nothing and change nothing.
 

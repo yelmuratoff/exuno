@@ -74,6 +74,17 @@ esac"#,
         fixture
     }
 
+    /// Puts a `git` first on the PATH that runs `script` before the real one.
+    fn wrap_git(&self, script: &str) {
+        let git = self.home.path().join("git");
+        fs::write(
+            &git,
+            format!("#!/bin/sh\n{script}\nexec /usr/bin/git \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     /// Installs a commit-msg hook that refuses a subject longer than `max` characters.
     fn limit_subjects(&self, max: usize) {
         self.commit_msg_hook(&format!(
@@ -623,6 +634,46 @@ fn a_title_is_checked_as_the_subject_its_checkpoint_gets() {
 }
 
 #[test]
+fn titles_go_unchecked_when_git_cannot_run_hooks() {
+    let plan = "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n";
+    let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
+    f.limit_subjects(10);
+    f.wrap_git(
+        r#"for arg; do
+  if [ "$arg" = hook ]; then
+    echo "git: «hook» не является командой git. Смотрите «git --help»." >&2
+    exit 1
+  fi
+done"#,
+    );
+    f.cmd().arg("submit-plan").assert().success();
+    f.cmd().args(["approve", "plan"]).assert().success();
+    assert!(!f.scratch_left());
+    let refused = f.run().assert().failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+    assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
+    assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn titles_are_checked_whatever_code_git_help_exits_with() {
+    let plan = "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n";
+    for code in [0, 129] {
+        let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
+        f.limit_subjects(10);
+        f.wrap_git(&format!(
+            "for arg; do\n  if [ \"$arg\" = -h ]; then exit {code}; fi\ndone"
+        ));
+        let refused = f.cmd().arg("submit-plan").assert().failure();
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+        assert!(
+            stderr.contains("the subject has 12 characters"),
+            "{code}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
     let f = Fixture::with_plan(
         "100",
@@ -642,13 +693,18 @@ fn a_checkpoint_the_commit_msg_hook_refused_commits_under_a_new_subject() {
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
     assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
     assert!(
-        stderr.contains("exuno task checkpoint --task 1 --message <subject>"),
+        stderr.contains(&format!(
+            "exuno task checkpoint --task 1 --message <subject> --bundle \"{}\"",
+            f.bundle.canonicalize().unwrap().display()
+        )),
         "{stderr}"
     );
     assert_eq!(f.state()["phase"], "blocked");
     for (task, message, reason) in [
         ("2", "Two", "task 2 has no unfinished checkpoint"),
         ("1", "Still too long", "the subject has 14 characters"),
+        ("1", "One\n\nBody", "--message must be one line"),
+        ("1", "One\rBody", "--message must be one line"),
     ] {
         let refused = rename(task, message).code(2);
         let stderr = String::from_utf8_lossy(&refused.get_output().stderr);

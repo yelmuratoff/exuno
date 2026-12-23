@@ -163,11 +163,32 @@ fn unreadable(err: &dyn std::fmt::Display) -> String {
     format!("exuno task could not read the task state ({err}); pushing needs the user's approval.")
 }
 
+/// What the stopping session left running, from the least to the most reason to
+/// let it stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Background {
+    Nothing,
+    /// A command that may never exit, such as a development server.
+    Command,
+    /// Work that ends by itself and then wakes the session.
+    Pending,
+}
+
+impl Background {
+    fn max_blocks(self) -> u32 {
+        match self {
+            Self::Nothing => MAX_STALLED_BLOCKS,
+            Self::Command => 1,
+            Self::Pending => 0,
+        }
+    }
+}
+
 /// What the host says about the session that is stopping.
 pub struct StopRequest<'a> {
     pub transcript: Option<&'a Path>,
     pub session: Option<&'a str>,
-    pub background_agents: u32,
+    pub background: Background,
 }
 
 struct Nudge {
@@ -270,7 +291,7 @@ fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
         .stop_hold
         .filter(|hold| hold.at_version == state.version)
         .map_or(0, |hold| hold.blocks);
-    let holds = owned && request.background_agents == 0 && stalled < MAX_STALLED_BLOCKS;
+    let holds = owned && stalled < request.background.max_blocks();
     if nudge.is_none() && !holds {
         return Ok(String::new());
     }
@@ -320,6 +341,12 @@ fn stop_text(call: &mut Call, request: &StopRequest) -> Result<String, Error> {
     }
     if holds {
         lines.push(hold_text(&state, &bundle));
+        if request.background == Background::Command {
+            lines.push(
+                "If you are waiting for a background command to finish, end the turn again: its exit wakes this session."
+                    .to_owned(),
+            );
+        }
     }
     Ok(lines.join("\n"))
 }
@@ -364,8 +391,9 @@ pub fn pre_push(call: &mut Call) -> Output {
 
 /// Text for a `Stop` hook; the host blocks the stop when it is not empty. The
 /// session recorded on an executing bundle is sent back to its next step, at
-/// most three times in a row without a state change and never while its
-/// background agents run. The handoff instruction is added when the context is
+/// most three times in a row without a state change, once while a background
+/// command runs, and never while its background agents, `exuno task verify` or
+/// `exuno task run` do. The handoff instruction is added when the context is
 /// large, at most once per done task.
 pub fn stop(call: &mut Call, request: &StopRequest) -> Output {
     let result = stop_text(call, request);
