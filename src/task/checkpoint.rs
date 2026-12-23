@@ -234,8 +234,8 @@ pub(super) fn subject(id: &str, title: &str) -> String {
     }
 }
 
-/// The exit code of `git <command> -h` for a command this Git has.
-const GIT_USAGE: i32 = 129;
+/// The exit code of `git <command>` for a command this Git does not have.
+const GIT_UNKNOWN_COMMAND: i32 = 1;
 
 /// Runs the repository's `commit-msg` hook on `subject`, written to a scratch
 /// file in `dir`, and returns why it refuses the subject or would rewrite it.
@@ -280,7 +280,7 @@ pub(super) fn hook_refusal(
             Some(_) => None,
         });
     }
-    if git(root, &["hook", "-h"], None)?.status.code() != Some(GIT_USAGE) {
+    if git(root, &["hook", "-h"], None)?.status.code() == Some(GIT_UNKNOWN_COMMAND) {
         return Ok(None);
     }
     let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();

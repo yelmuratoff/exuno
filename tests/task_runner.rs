@@ -74,6 +74,17 @@ esac"#,
         fixture
     }
 
+    /// Puts a `git` first on the PATH that runs `script` before the real one.
+    fn wrap_git(&self, script: &str) {
+        let git = self.home.path().join("git");
+        fs::write(
+            &git,
+            format!("#!/bin/sh\n{script}\nexec /usr/bin/git \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     /// Installs a commit-msg hook that refuses a subject longer than `max` characters.
     fn limit_subjects(&self, max: usize) {
         self.commit_msg_hook(&format!(
@@ -627,21 +638,14 @@ fn titles_go_unchecked_when_git_cannot_run_hooks() {
     let plan = "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n";
     let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
     f.limit_subjects(10);
-    let git = f.home.path().join("git");
-    fs::write(
-        &git,
-        r#"#!/bin/sh
-for arg; do
+    f.wrap_git(
+        r#"for arg; do
   if [ "$arg" = hook ]; then
     echo "git: «hook» не является командой git. Смотрите «git --help»." >&2
     exit 1
   fi
-done
-exec /usr/bin/git "$@"
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(git, fs::Permissions::from_mode(0o700)).unwrap();
+done"#,
+    );
     f.cmd().arg("submit-plan").assert().success();
     f.cmd().args(["approve", "plan"]).assert().success();
     assert!(!f.scratch_left());
@@ -649,6 +653,24 @@ exec /usr/bin/git "$@"
     let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
     assert!(stderr.contains("the subject has 12 characters"), "{stderr}");
     assert_eq!(f.state()["phase"], "blocked");
+}
+
+#[test]
+fn titles_are_checked_whatever_code_git_help_exits_with() {
+    let plan = "### Task 1: Add one file\nFirst body\n### Task 2: Add two\nSecond body\n";
+    for code in [0, 129] {
+        let f = Fixture::supervised("100", false, plan, &[], "git diff --check");
+        f.limit_subjects(10);
+        f.wrap_git(&format!(
+            "for arg; do\n  if [ \"$arg\" = -h ]; then exit {code}; fi\ndone"
+        ));
+        let refused = f.cmd().arg("submit-plan").assert().failure();
+        let stderr = String::from_utf8_lossy(&refused.get_output().stderr);
+        assert!(
+            stderr.contains("the subject has 12 characters"),
+            "{code}: {stderr}"
+        );
+    }
 }
 
 #[test]
