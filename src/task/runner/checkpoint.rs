@@ -33,6 +33,9 @@ pub fn rename_checkpoint(
     if message.is_empty() {
         return Err(Error::TaskUsage("--message must not be empty".into()));
     }
+    if message.contains(['\n', '\r']) {
+        return Err(Error::TaskUsage("--message must be one line".into()));
+    }
     let repo = repo_root(bundle.dir())?
         .canonicalize()
         .map_err(Error::task_internal)?;
@@ -185,7 +188,8 @@ impl Job {
             }
             checkpoint::commit_index(&self.repo, &message, None).map_err(|error| match error {
                 Error::TaskInternal(text) => Error::TaskInternal(format!(
-                    "{text}\nif the commit-msg hook refused the subject, give the checkpoint one it accepts with `exuno task checkpoint --task {id} --message <subject>`, then resume"
+                    "{text}\nif the commit-msg hook refused the subject, give the checkpoint one it accepts with `exuno task checkpoint --task {id} --message <subject> --bundle \"{}\"`, then resume",
+                    self.bundle.dir().display()
                 )),
                 other => other,
             })?;

@@ -103,12 +103,14 @@ pub(super) fn is_protected(branch: &str) -> bool {
 }
 
 pub(crate) fn current_branch(root: &Path) -> Result<Option<String>, Error> {
-    let output = git(root, &["symbolic-ref", "-q", "--short", "HEAD"], None)?;
+    let output = git(root, &["symbolic-ref", "-q", "HEAD"], None)?;
     if !output.status.success() {
         return Ok(None);
     }
+    let name = String::from_utf8_lossy(&output.stdout);
+    let name = name.trim();
     Ok(Some(
-        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        name.strip_prefix("refs/heads/").unwrap_or(name).to_owned(),
     ))
 }
 
@@ -232,8 +234,12 @@ pub(super) fn subject(id: &str, title: &str) -> String {
     }
 }
 
+/// The exit code of `git <command> -h` for a command this Git has.
+const GIT_USAGE: i32 = 129;
+
 /// Runs the repository's `commit-msg` hook on `subject`, written to a scratch
 /// file in `dir`, and returns why it refuses the subject or would rewrite it.
+/// Git before 2.36 has no `git hook`, so there the subject goes unchecked.
 pub(super) fn hook_refusal(
     root: &Path,
     dir: &Path,
@@ -274,12 +280,10 @@ pub(super) fn hook_refusal(
             Some(_) => None,
         });
     }
-    let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
-    if said.contains("'hook' is not a git command") {
-        return Err(Error::TaskInternal(
-            "checking task titles with the commit-msg hook needs Git 2.36 or later".into(),
-        ));
+    if git(root, &["hook", "-h"], None)?.status.code() != Some(GIT_USAGE) {
+        return Ok(None);
     }
+    let mut said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
     let out = String::from_utf8_lossy(&ran.stdout);
     if !out.trim().is_empty() {
         if !said.is_empty() {

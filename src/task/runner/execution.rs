@@ -499,7 +499,7 @@ fn failure_signature(log: &Path) -> Option<(String, String)> {
     let text = without_ansi(&String::from_utf8_lossy(&fs::read(log).ok()?));
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let failing: Vec<usize> = (0..lines.len())
-        .filter(|&i| reports_failure(lines[i]))
+        .filter(|&i| reports_failure(lines[i]) && !reports_progress(lines[i]))
         .collect();
     let chosen: std::collections::BTreeSet<usize> = if failing.is_empty() {
         let filled: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].is_empty()).collect();
@@ -597,17 +597,71 @@ fn without_ansi(text: &str) -> String {
 }
 
 fn belongs(line: &str) -> bool {
+    !line.is_empty() && !reports_progress(line)
+}
+
+/// Whether `line` is a test runner's line that reports no failure.
+fn reports_progress(line: &str) -> bool {
     let lower = line.to_lowercase();
-    !(lower.is_empty()
-        || line.contains("PASSED")
-        || line.contains(" Passed ")
-        || (lower.starts_with("test case") && lower.contains("' passed"))
-        || lower.starts_with("[       ok ]")
-        || lower.ends_with(" ok")
-        || lower.starts_with("ok ")
-        || lower.starts_with("pass ")
-        || lower.starts_with("--- pass")
-        || lower.contains(['✓', '✔']))
+    let xcode = (lower.starts_with("test case '") || lower.starts_with("test suite '"))
+        && (lower.contains("' passed") || lower.contains("' started"));
+    let ctest = (line.contains("Test #") && line.contains(" Passed ") && line.ends_with(" sec"))
+        || line
+            .strip_prefix("Start ")
+            .is_some_and(|rest| numbered(rest.trim_start(), ':'));
+    let go = [
+        "--- PASS",
+        "=== RUN",
+        "=== CONT",
+        "=== PAUSE",
+        "=== NAME",
+        "ok  ",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
+        || line.ends_with("[no test files]");
+    let cargo = line.ends_with("... ok")
+        || line.starts_with("Doc-tests ")
+        || (line.starts_with("Running ") && line.contains("/deps/"));
+    xcode
+        || cargo
+        || ctest
+        || go
+        || passes_in_pytest_or_gradle(line)
+        || line.starts_with("[ RUN      ]")
+        || line.starts_with("[       OK ]")
+        || line.starts_with("PASS ")
+        || line
+            .strip_prefix("ok ")
+            .is_some_and(|rest| numbered(rest, ' '))
+        || line.starts_with(['✓', '✔', '✅', '◇'])
+}
+
+/// Whether `text` is a number alone or a number followed by `after`.
+fn numbered(text: &str, after: char) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < text.len() && (rest.is_empty() || rest.starts_with(after))
+}
+
+fn passes_in_pytest_or_gradle(line: &str) -> bool {
+    if line.starts_with("[gw") {
+        return line.contains("%] PASSED ");
+    }
+    let body = match line.rfind(" [") {
+        Some(at) if line.ends_with("%]") => line[..at].trim_end(),
+        _ => line,
+    };
+    let mut words = body.split_whitespace();
+    let first = words.next().unwrap_or_default();
+    let second = words.next().unwrap_or_default();
+    let named = first.contains("::") || (body.contains(" > ") && !body.contains([':', '|']));
+    (named && body.ends_with(" PASSED"))
+        || (first == "PASSED" && second.contains("::"))
+        || (first.contains(".py::") && second.is_empty())
+        || (first.ends_with(".py")
+            && !second.is_empty()
+            && second.chars().all(|c| matches!(c, '.' | 's' | 'x' | 'X'))
+            && words.next().is_none())
 }
 
 fn without_volatile_numbers(line: &str) -> String {
@@ -833,6 +887,22 @@ mod tests {
                 "test x ... \x1b[32mok\x1b[0m\ntest c ... \x1b[31mFAILED\x1b[0m\n",
             ),
             (
+                "[gw0] [ 50%] PASSED tests/a.py::test_a\n[gw1] [100%] FAILED tests/a.py::test_b\n",
+                "[gw0] [ 33%] PASSED tests/a.py::test_c\n[gw1] [100%] FAILED tests/a.py::test_b\n",
+            ),
+            (
+                "ATest > one() PASSED\nATest > two() FAILED\n",
+                "ATest > three() PASSED\nATest > two() FAILED\n",
+            ),
+            (
+                "✓ adds (2 ms)\n✗ subtracts failed\n",
+                "✓ divides (3 ms)\n✗ subtracts failed\n",
+            ),
+            (
+                "test a_error ... ok\ntest b ... FAILED\n",
+                "test b ... FAILED\n",
+            ),
+            (
                 "\x1b[1m\x1b[31merror\x1b[0m: probe failed\n",
                 "error: probe failed\n",
             ),
@@ -875,6 +945,46 @@ mod tests {
                 "error[E0308]: mismatched types\n4 |     assert!(passed);\n5 |     let x: i32 = \"a\";\n",
                 "error[E0308]: mismatched types\n4 |     assert!(passed);\n5 |     let y: u8 = 1.5;\n",
             ),
+            (
+                "error[E0308]: mismatched types\n4 |     State::PASSED,\n5 |     let x: i32 = \"a\";\n",
+                "error[E0308]: mismatched types\n4 |     State::PASSED,\n5 |     let y: u8 = 1.5;\n",
+            ),
+            (
+                "a.go: error: wrong type\n4 |     return v, ok\n5 |     x := 1\n",
+                "a.go: error: wrong type\n4 |     return v, ok\n5 |     y := 2.5\n",
+            ),
+            (
+                "error: wrong type\n4 |     print(\"✓ done\")\n5 |     x = one\n",
+                "error: wrong type\n4 |     print(\"✓ done\")\n5 |     y = two\n",
+            ),
+            (
+                "error: wrong type\n4 |     say(\"Job Passed today\")\n5 |     x = one\n",
+                "error: wrong type\n4 |     say(\"Job Passed today\")\n5 |     y = two\n",
+            ),
+            (
+                "a.py:5: error: wrong type\nok = name()\n",
+                "a.py:9: error: wrong type\nok = title()\n",
+            ),
+            (
+                "a.py:5: error: wrong type\npass  # name\n",
+                "a.py:9: error: wrong type\npass  # title\n",
+            ),
+            (
+                "error: wrong type\n4 |     status = PASSED\n5 |     x = one\n",
+                "error: wrong type\n4 |     status = PASSED\n5 |     y = two\n",
+            ),
+            (
+                "FAILED tests/a.py::test_b\nError: state is PENDING, expected PASSED\n",
+                "FAILED tests/a.py::test_b\nError: state is REVIEW, expected PASSED\n",
+            ),
+            (
+                "tests/test_a.py::test_b FAILED [ 50%]\n",
+                "tests/test_a.py::test_c FAILED [ 50%]\n",
+            ),
+            (
+                "test parse_error ... ok\nassertion broke in lexer\n",
+                "test parse_error ... ok\nassertion broke in reader\n",
+            ),
         ];
         for (index, (before, after)) in pairs.iter().enumerate() {
             let before = log(&format!("p{index}.log"), before);
@@ -884,6 +994,45 @@ mod tests {
         assert_eq!(first.1, "error: CanvasProbeTests.swift:41 unavailable");
         let quiet = log("d.log", "trailing whitespace in one.txt\n");
         assert_eq!(quiet.1, "trailing whitespace in one.txt");
+        let named = log("n.log", "test parse_error ... ok\nerror: probe broke\n");
+        assert_eq!(named.1, "error: probe broke");
+        for (index, passing) in [
+            "tests/a.py::test_status[FAILED] PASSED [ 50%]",
+            "tests/a.py::test_status[FAILED] PASSED",
+            "[gw0] [ 50%] PASSED tests/a.py::test_status[FAILED]",
+            "tests/test_errors.py ..s.x  [100%]",
+            "ErrorTest > fails() PASSED",
+            "Parser error tests > rejects bad input PASSED",
+            "tests/test_errors.py::test_a",
+            "Running tests/errors.rs (target/debug/deps/errors-0a1b2c3d4e5f6a7b)",
+            "Doc-tests errors",
+            "?   \tpkg/errors\t[no test files]",
+            "=== NAME  TestParseError",
+            "◇ Test parseError() started.",
+            "=== RUN   TestParseError",
+            "--- PASS: TestParseError (0.00s)",
+            "ok  \tpkg/errors\t0.1s",
+            "ok 3 - parse error",
+            "PASS src/error.test.js",
+            "[ RUN      ] A.HandlesError",
+            "[       OK ] A.HandlesError (0 ms)",
+            "Test Case '-[T testError]' started.",
+            "Test Case '-[T testError]' passed (0.1 seconds).",
+            "Test Suite 'ErrorTests' passed at 2026-12-23 10:00:00.000.",
+            "    Start 2: parse_error",
+            "2/3 Test #2: parse_error ....   Passed    0.01 sec",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let pass = |name: &str| {
+                let text = format!("{passing}\n\nWould reformat: {name}.py\n");
+                log(&format!("r{index}{name}.log"), &text)
+            };
+            let (first, second) = (pass("one"), pass("two"));
+            assert_ne!(first.0, second.0, "{passing}");
+            assert_eq!(first.1, "Would reformat: one.py", "{passing}");
+        }
         fs::write(temp.path().join("e.log"), "\n\n").unwrap();
         assert!(failure_signature(&temp.path().join("e.log")).is_none());
     }

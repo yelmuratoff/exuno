@@ -1617,6 +1617,9 @@ fn resume_context_leaves_a_branch_that_refuses_checkpoints_first() {
     };
     assert_eq!(last_line(&resume_text(&dir)), next("main"));
 
+    repo.git(&["tag", "main"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("main"));
+
     repo.git(&["switch", "--quiet", "-c", "master"]);
     assert_eq!(last_line(&resume_text(&dir)), next("master"));
 
@@ -3998,6 +4001,9 @@ fn host_hook_stop_holds_once_while_another_command_runs_in_the_background() {
         serde_json::json!({ "type": "shell", "command": "exuno task verify --timeout `serve`" }),
         serde_json::json!({ "type": "shell", "command": "exuno task verify | tee >(serve)" }),
         serde_json::json!({ "type": "shell", "command": "exuno task verify; tail -f app.log" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; tail '-f' app.log" }),
+        serde_json::json!({ "type": "shell", "command": format!("exuno task verify; echo {}", "x".repeat(976)) }),
+        serde_json::json!({ "type": "shell", "command": format!("exuno task verify; echo {}", "🙂".repeat(488)) }),
         serde_json::json!({ "type": "shell", "command": "while ! exuno task verify; do sleep 60; done" }),
         serde_json::json!({ "type": "shell", "command": "rg \"exuno task run\" ." }),
         serde_json::json!({ "type": "shell", "command": "exuno task block --reason \"cannot run\"" }),
