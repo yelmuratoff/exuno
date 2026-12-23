@@ -69,6 +69,12 @@ fn is_bounded_task<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
 /// Whether `command` runs `exuno task verify` or `exuno task run` and nothing
 /// that could keep the shell alive after it.
 fn ends_with_the_task(command: &str) -> bool {
+    if ["$(", "`", "<(", ">("]
+        .iter()
+        .any(|mark| command.contains(mark))
+    {
+        return false;
+    }
     let command = command.replace("2>&1", "");
     let mut found = false;
     for part in command.split(['&', '|', ';', '\n']) {
