@@ -97,6 +97,11 @@ fn staged_changes(root: &Path, paths: &[String]) -> Result<bool, Error> {
     }
 }
 
+/// Whether `checkpoint` refuses to commit on `branch`.
+pub(super) fn is_protected(branch: &str) -> bool {
+    PROTECTED_BRANCHES.contains(&branch)
+}
+
 pub(crate) fn current_branch(root: &Path) -> Result<Option<String>, Error> {
     let output = git(root, &["symbolic-ref", "-q", "--short", "HEAD"], None)?;
     if !output.status.success() {
@@ -165,7 +170,7 @@ pub fn checkpoint(
                 "HEAD is detached; switch to a feature branch before checkpointing".to_owned(),
             ));
         }
-        Some(branch) if PROTECTED_BRANCHES.contains(&branch.as_str()) => {
+        Some(branch) if is_protected(&branch) => {
             return Err(Error::TaskIllegalTransition(format!(
                 "refusing to commit on {branch}; switch to a feature branch before checkpointing"
             )));

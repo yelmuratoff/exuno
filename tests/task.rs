@@ -1580,6 +1580,7 @@ fn last_line(text: &str) -> &str {
 #[test]
 fn resume_context_asks_to_checkpoint_an_uncommitted_done_task_first() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = verified_bundle(&repo, "rcheckpoint", PASS);
     done_task(&dir, "1");
     assert!(run(&dir, &["next"]).status.success());
@@ -1605,8 +1606,34 @@ fn resume_context_asks_to_checkpoint_an_uncommitted_done_task_first() {
 }
 
 #[test]
+fn resume_context_leaves_a_branch_that_refuses_checkpoints_first() {
+    let repo = temp_repo();
+    let dir = verified_bundle(&repo, "rprotected", PASS);
+    done_task(&dir, "1");
+    let next = |place: &str| {
+        format!(
+            "Next: Switch to a feature branch with \"git switch -c <branch>\", because exuno task does not commit on {place}. Then checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+        )
+    };
+    assert_eq!(last_line(&resume_text(&dir)), next("main"));
+
+    repo.git(&["switch", "--quiet", "-c", "master"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("master"));
+
+    repo.git(&["switch", "--quiet", "--detach"]);
+    assert_eq!(last_line(&resume_text(&dir)), next("a detached HEAD"));
+
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
+    assert_eq!(
+        last_line(&resume_text(&dir)),
+        "Next: Checkpoint task 1: exuno task checkpoint --task 1 --message \"First\" --paths <files task 1 changed>"
+    );
+}
+
+#[test]
 fn resume_context_sections_in_order() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = verified_bundle(&repo, "rsections", PASS);
     fs::write(
         dir.join("spec.md"),
@@ -3075,6 +3102,7 @@ fn hook_stop_holds_each_session_on_its_own_bundle() {
 #[test]
 fn hook_stop_combines_the_handoff_nudge_with_the_hold() {
     let repo = temp_repo();
+    repo.git(&["switch", "--quiet", "-c", "feat/work"]);
     let dir = owned_bundle(&repo, "both", "s-one");
     let scratch = tempfile::tempdir().unwrap();
     let big = transcript_with(&scratch, 230_000);
