@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **The Stop hook lets Claude Code wait for background commands.** A session that ended its turn while `exuno task verify` or `exuno task run` ran in the background was sent back to work up to three times. Now it is not held at all. While any other background command runs, it is held once, and the message says how to keep waiting.
 - **The next step no longer asks for a checkpoint that will be refused.** On `main`, `master` or a detached `HEAD`, `exuno task resume-context` and the Stop hook first say to switch to a feature branch.
 - **Repeat detection works again with parallel test output.** The lines read around an error no longer include another test's `passed`, `ok` or `PASS` line, whose order changes from run to run under xcodebuild parallel testing, multi-threaded `cargo test`, Jest workers and `go test`. In 0.59.1 such a repeat went unnoticed until `--max-fixes`. GoogleTest `[       OK ]`, pytest `PASSED` and CTest `Passed` lines count as status lines too, colour codes in the log are ignored, and a line of code that merely contains the word `passed` stays in the context.
 - **A success line that counts zero errors no longer hides the real failure.** Lines such as `errors 0`, `0 failed` or `failures=0` no longer count as the error, so three different verification failures that all printed the same code generator summary no longer stop a run as one repeat. When no line names an error, the last lines of the log tell failures apart, and the block message quotes the last line instead of the first.

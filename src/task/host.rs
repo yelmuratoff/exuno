@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::task::bundle::repo_root;
-use crate::task::hook::{self, StopRequest};
+use crate::task::hook::{self, Background, StopRequest};
 use crate::task::{Call, push};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ enum Event<'a> {
 }
 
 const AGENT_TYPES: [&str; 3] = ["subagent", "workflow", "teammate"];
+const COMMAND_TYPES: [&str; 2] = ["shell", "monitor"];
 
 fn refuse(to: &mut dyn Write, line: &str) -> Option<Value> {
     crate::task::warn(to, &format!("exuno task hook: {line}"));
@@ -46,22 +47,39 @@ fn text_field<'a>(payload: &'a Map<String, Value>, name: &str) -> Option<&'a str
         .filter(|text| !text.is_empty())
 }
 
-fn background_agents(host: Host, payload: &Map<String, Value>) -> u32 {
+/// Whether `command` runs `exuno task verify` or `exuno task run`, which both
+/// have a time limit.
+fn runs_bounded_task(command: &str) -> bool {
+    command.split(['&', '|', ';', '\n']).any(|part| {
+        let mut words = part
+            .split_whitespace()
+            .map(|word| word.trim_matches(['"', '\'', '(', ')']));
+        words.any(|word| matches!(word.rsplit(['/', '\\']).next(), Some("exuno" | "exuno.exe")))
+            && words.next() == Some("task")
+            && words.any(|word| matches!(word, "verify" | "run"))
+    })
+}
+
+fn background(host: Host, payload: &Map<String, Value>) -> Background {
     if host == Host::Codex {
-        return 0;
+        return Background::Nothing;
     }
     let Some(tasks) = payload.get("background_tasks").and_then(Value::as_array) else {
-        return 0;
+        return Background::Nothing;
     };
-    let agents = tasks
+    let field = |task: &Value, name: &str| task.get(name)?.as_str().map(str::to_owned);
+    tasks
         .iter()
-        .filter(|task| {
-            task.get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| AGENT_TYPES.contains(&kind))
+        .map(|task| match field(task, "type") {
+            Some(kind) if AGENT_TYPES.contains(&kind.as_str()) => Background::Pending,
+            Some(kind) if COMMAND_TYPES.contains(&kind.as_str()) => match field(task, "command") {
+                Some(command) if runs_bounded_task(&command) => Background::Pending,
+                _ => Background::Command,
+            },
+            _ => Background::Nothing,
         })
-        .count();
-    u32::try_from(agents).unwrap_or(u32::MAX)
+        .max()
+        .unwrap_or(Background::Nothing)
 }
 
 fn pre_tool_use(
@@ -173,7 +191,7 @@ pub fn respond(
             let request = StopRequest {
                 transcript: text_field(&payload, "transcript_path").map(Path::new),
                 session: text_field(&payload, "session_id"),
-                background_agents: background_agents(host, &payload),
+                background: background(host, &payload),
             };
             let text = hook::stop(&mut call, &request).text;
             (!text.is_empty()).then(|| json!({ "decision": "block", "reason": text }))

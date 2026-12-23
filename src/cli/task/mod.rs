@@ -361,7 +361,11 @@ fn execute(action: Action, call: &mut Call) -> Result<Output, Error> {
             &hook::StopRequest {
                 transcript: transcript.as_deref(),
                 session: session.as_deref().filter(|id| !id.is_empty()),
-                background_agents,
+                background: if background_agents > 0 {
+                    hook::Background::Pending
+                } else {
+                    hook::Background::Nothing
+                },
             },
         )),
     }

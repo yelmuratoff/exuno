@@ -3959,6 +3959,65 @@ fn host_hook_stop_counts_background_agents_on_claude_only() {
     assert_eq!(response(&stop_with("codex", agents))["decision"], "block");
 }
 
+fn stop_event(repo: &Project, tasks: Value) -> String {
+    let mut event = payload("claude-stop", repo.path());
+    event["session_id"] = Value::from("s-one");
+    event["transcript_path"] = Value::Null;
+    event["background_tasks"] = tasks;
+    event.to_string()
+}
+
+#[test]
+fn host_hook_stop_waits_for_a_background_verify_or_run() {
+    let repo = temp_repo();
+    let dir = owned_bundle(&repo, "waits", "s-one");
+    for command in [
+        "exuno task verify",
+        "exuno task run --bundle \"/work/b\"",
+        "cd /work && /opt/bin/exuno task --bundle /work/b verify --timeout 900 2>&1 | tail -5",
+        "\"C:\\\\bin\\\\exuno.exe\" task verify",
+        "bash -c '(exuno task verify)'",
+    ] {
+        let tasks = serde_json::json!([
+            { "type": "shell", "command": "npm start" },
+            { "type": "shell", "command": command },
+        ]);
+        silent(&host_hook("claude", &stop_event(&repo, tasks)), command);
+    }
+    assert!(read_json(&dir.join("state.json"))["stop_hold"].is_null());
+}
+
+#[test]
+fn host_hook_stop_holds_once_while_another_command_runs_in_the_background() {
+    for task in [
+        serde_json::json!({ "type": "shell", "command": "npm run dev" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task status && npm run verify" }),
+        serde_json::json!({ "type": "shell" }),
+        serde_json::json!({ "type": "monitor", "command": "tail -f build.log" }),
+    ] {
+        let repo = temp_repo();
+        let dir = owned_bundle(&repo, "server", "s-one");
+        let busy = stop_event(&repo, serde_json::json!([task]));
+
+        assert_eq!(
+            response(&host_hook("claude", &busy))["reason"],
+            format!(
+                "{}If you are waiting for a background command to finish, end the turn again: its exit wakes this session.",
+                hold_text(&dir, 0, FIRST_STEP)
+            ),
+            "{task}"
+        );
+        silent(&host_hook("claude", &busy), "the second stop");
+
+        let idle = stop_event(&repo, serde_json::json!([]));
+        assert_eq!(
+            response(&host_hook("claude", &idle))["reason"],
+            hold_text(&dir, 0, FIRST_STEP).trim_end_matches('\n'),
+            "{task}"
+        );
+    }
+}
+
 #[test]
 fn host_hook_stop_passes_the_transcript_for_the_handoff_nudge() {
     let repo = temp_repo();
