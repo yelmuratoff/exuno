@@ -47,17 +47,44 @@ fn text_field<'a>(payload: &'a Map<String, Value>, name: &str) -> Option<&'a str
         .filter(|text| !text.is_empty())
 }
 
-/// Whether `command` runs `exuno task verify` or `exuno task run`, which both
-/// have a time limit.
-fn runs_bounded_task(command: &str) -> bool {
-    command.split(['&', '|', ';', '\n']).any(|part| {
-        let mut words = part
-            .split_whitespace()
-            .map(|word| word.trim_matches(['"', '\'', '(', ')']));
-        words.any(|word| matches!(word.rsplit(['/', '\\']).next(), Some("exuno" | "exuno.exe")))
-            && words.next() == Some("task")
-            && words.any(|word| matches!(word, "verify" | "run"))
-    })
+/// Whether `words`, the arguments of `exuno`, start `task verify` or `task run`,
+/// which both have a time limit.
+fn is_bounded_task<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    if words.next() != Some("task") {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            "verify" | "run" => return true,
+            "--bundle" => {
+                words.next();
+            }
+            _ if word.starts_with("--bundle=") => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `command` runs `exuno task verify` or `exuno task run` and nothing
+/// that could keep the shell alive after it.
+fn ends_with_the_task(command: &str) -> bool {
+    let command = command.replace("2>&1", "");
+    let mut found = false;
+    for part in command.split(['&', '|', ';', '\n']) {
+        let mut words = part.split_whitespace().map(|word| word.trim_matches('"'));
+        let Some(program) = words.next() else {
+            continue;
+        };
+        match program.rsplit(['/', '\\']).next() {
+            Some("exuno" | "exuno.exe") if is_bounded_task(&mut words) => found = true,
+            Some("cd" | "echo" | "tee") => {}
+            Some("tail")
+                if !words.any(|word| word.starts_with('-') && word.contains(['f', 'F'])) => {}
+            _ => return false,
+        }
+    }
+    found
 }
 
 fn background(host: Host, payload: &Map<String, Value>) -> Background {
@@ -73,7 +100,7 @@ fn background(host: Host, payload: &Map<String, Value>) -> Background {
         .map(|task| match field(task, "type") {
             Some(kind) if AGENT_TYPES.contains(&kind.as_str()) => Background::Pending,
             Some(kind) if COMMAND_TYPES.contains(&kind.as_str()) => match field(task, "command") {
-                Some(command) if runs_bounded_task(&command) => Background::Pending,
+                Some(command) if ends_with_the_task(&command) => Background::Pending,
                 _ => Background::Command,
             },
             _ => Background::Nothing,

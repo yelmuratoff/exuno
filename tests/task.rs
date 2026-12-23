@@ -3976,7 +3976,7 @@ fn host_hook_stop_waits_for_a_background_verify_or_run() {
         "exuno task run --bundle \"/work/b\"",
         "cd /work && /opt/bin/exuno task --bundle /work/b verify --timeout 900 2>&1 | tail -5",
         "\"C:\\\\bin\\\\exuno.exe\" task verify",
-        "bash -c '(exuno task verify)'",
+        "exuno task --bundle=/work/b run; echo \"exit $?\"",
     ] {
         let tasks = serde_json::json!([
             { "type": "shell", "command": "npm start" },
@@ -3992,6 +3992,12 @@ fn host_hook_stop_holds_once_while_another_command_runs_in_the_background() {
     for task in [
         serde_json::json!({ "type": "shell", "command": "npm run dev" }),
         serde_json::json!({ "type": "shell", "command": "exuno task status && npm run verify" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; npm run dev" }),
+        serde_json::json!({ "type": "shell", "command": "npm run dev & exuno task verify" }),
+        serde_json::json!({ "type": "shell", "command": "exuno task verify; tail -f app.log" }),
+        serde_json::json!({ "type": "shell", "command": "while ! exuno task verify; do sleep 60; done" }),
+        serde_json::json!({ "type": "shell", "command": "rg \"exuno task run\" ." }),
+        serde_json::json!({ "type": "shell", "command": "exuno task block --reason \"cannot run\"" }),
         serde_json::json!({ "type": "shell" }),
         serde_json::json!({ "type": "monitor", "command": "tail -f build.log" }),
     ] {
