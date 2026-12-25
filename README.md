@@ -1,10 +1,5 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/yelmuratoff/exuno/main/assets/exuno.svg">
-    <img src="https://raw.githubusercontent.com/yelmuratoff/exuno/main/assets/exuno_light.svg" alt="Exuno" width="400">
-  </picture>
-
-  <h3>Your agent setup, versioned with your code</h3>
+  <img src="https://raw.githubusercontent.com/yelmuratoff/exuno/main/assets/social-preview.png" alt="Exuno: your agent setup, versioned with your code. One commit carries the change and the rules, skills and notes your agents need.">
 
   <p>
     <a href="https://github.com/yelmuratoff/exuno">
