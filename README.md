@@ -8,13 +8,13 @@
 
   <p>
     <a href="https://github.com/yelmuratoff/exuno">
-      <img src="https://img.shields.io/badge/built_with-rust-2F81F7?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust">
+      <img src="https://img.shields.io/badge/built_with-rust-1F6FEB?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust">
     </a>
     <a href="https://www.gnu.org/licenses/gpl-3.0.html">
-      <img src="https://img.shields.io/badge/license-GPL--3.0--only-2F81F7?style=for-the-badge" alt="GPL-3.0-only License">
+      <img src="https://img.shields.io/badge/license-GPL--3.0--only-1F6FEB?style=for-the-badge" alt="GPL-3.0-only License">
     </a>
     <a href="https://github.com/yelmuratoff/exuno">
-      <img src="https://img.shields.io/github/stars/yelmuratoff/exuno?style=for-the-badge&logo=github&color=2F81F7" alt="GitHub stars">
+      <img src="https://img.shields.io/github/stars/yelmuratoff/exuno?style=for-the-badge&logo=github&color=1F6FEB" alt="GitHub stars">
     </a>
   </p>
 </div>
