@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+<title>Exuno</title>
+<rect width="512" height="512" fill="#0D1117"/>
+<g stroke="#2F81F7" stroke-width="25" stroke-linecap="round">
+<path d="M150 256C199.5 256 240.75 135 370 135"/>
+<path d="M150 256H370"/>
+<path d="M150 256C199.5 256 240.75 377 370 377"/>
+</g>
+<g fill="#2F81F7">
+<circle cx="150" cy="256" r="52"/>
+<circle cx="370" cy="135" r="44"/>
+<circle cx="370" cy="256" r="44"/>
+<circle cx="370" cy="377" r="44"/>
+</g>
+</svg>

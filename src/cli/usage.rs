@@ -134,7 +134,8 @@ pub fn usage(style: &Style) -> String {
         "\n{} v{}\n{}\n\n  {}\n    exuno <command> [options]\n\n  {}\n",
         style.bold("  Exuno"),
         engine_version(),
-        style.dim("  Sync AI agent instructions to every tool from one source."),
+        style
+            .dim("  Keep your AI agent setup in your repo and write it out for every coding tool."),
         style.green("USAGE"),
         style.green("COMMANDS"),
     );
@@ -191,7 +192,7 @@ mod tests {
     fn the_usage_matches_print_usage() {
         let text = usage(&Style::plain());
         assert!(text.starts_with(&format!(
-            "\n  Exuno v{}\n  Sync AI agent instructions to every tool from one source.\n\n  USAGE\n    exuno <command> [options]\n\n  COMMANDS\n    init           Create .ai/ structure in current project\n",
+            "\n  Exuno v{}\n  Keep your AI agent setup in your repo and write it out for every coding tool.\n\n  USAGE\n    exuno <command> [options]\n\n  COMMANDS\n    init           Create .ai/ structure in current project\n",
             engine_version()
         )));
         assert!(text.contains(
@@ -208,7 +209,7 @@ mod tests {
     fn a_terminal_gets_the_cli_colors_escapes() {
         let text = usage(&Style::colored());
         assert!(text.starts_with(&format!(
-            "\n\x1b[1m  Exuno\x1b[0m v{}\n\x1b[2m  Sync AI agent instructions to every tool from one source.\x1b[0m\n\n  \x1b[32mUSAGE\x1b[0m\n",
+            "\n\x1b[1m  Exuno\x1b[0m v{}\n\x1b[2m  Keep your AI agent setup in your repo and write it out for every coding tool.\x1b[0m\n\n  \x1b[32mUSAGE\x1b[0m\n",
             engine_version()
         )));
         assert!(text.contains("\n    \x1b[36mshell-init\x1b[0m     Print a shell hook"));
