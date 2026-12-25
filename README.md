@@ -4,22 +4,24 @@
     <img src="https://raw.githubusercontent.com/yelmuratoff/exuno/main/assets/exuno_light.svg" alt="Exuno" width="400">
   </picture>
 
-  <h3>One source → 15 AI tools. Stop copy-pasting skills</h3>
+  <h3>Your agent setup, versioned with your code</h3>
 
   <p>
     <a href="https://github.com/yelmuratoff/exuno">
-      <img src="https://img.shields.io/badge/built_with-rust-4EAA25?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust">
+      <img src="https://img.shields.io/badge/built_with-rust-2F81F7?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust">
     </a>
     <a href="https://www.gnu.org/licenses/gpl-3.0.html">
-      <img src="https://img.shields.io/badge/license-GPL--3.0--only-4EAA25?style=for-the-badge" alt="GPL-3.0-only License">
+      <img src="https://img.shields.io/badge/license-GPL--3.0--only-2F81F7?style=for-the-badge" alt="GPL-3.0-only License">
     </a>
     <a href="https://github.com/yelmuratoff/exuno">
-      <img src="https://img.shields.io/github/stars/yelmuratoff/exuno?style=for-the-badge&logo=github&color=4EAA25" alt="GitHub stars">
+      <img src="https://img.shields.io/github/stars/yelmuratoff/exuno?style=for-the-badge&logo=github&color=2F81F7" alt="GitHub stars">
     </a>
   </p>
 </div>
 
-Exuno keeps your AI agent instructions in one folder, `.ai/src/`, and writes them out in the format each coding tool expects. It supports 15 tools: Claude Code, GitHub Copilot, Cursor, Gemini CLI, OpenAI Codex, Kimi Code, MiniMax Code, OpenCode, Devin Desktop (Windsurf), JetBrains Junie, Cline, Kiro, Amazon Q, Zed, and Google Antigravity. The `plugin` target also packages your skills as a plugin that claude.ai, ChatGPT, and Codex install from your repository.
+Exuno keeps your AI agent setup as plain files in your repository: rules, skills, commands, subagents, MCP servers, and the notes agents keep between sessions. You edit one folder, `.ai/src/`, and Exuno writes each coding tool's files in the format that tool expects. It supports 15 tools: Claude Code, GitHub Copilot, Cursor, Gemini CLI, OpenAI Codex, Kimi Code, MiniMax Code, OpenCode, Devin Desktop (Windsurf), JetBrains Junie, Cline, Kiro, Amazon Q, Zed, and Google Antigravity. The `plugin` target also packages your skills as a plugin that claude.ai, ChatGPT, and Codex install from your repository.
+
+The name is Latin: *ex uno*, "from one".
 
 ## Why you might want it
 
