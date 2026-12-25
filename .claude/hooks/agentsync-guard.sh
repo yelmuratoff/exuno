@@ -131,7 +131,7 @@ teammate, or machine reads.
 
 This project keeps '$note_type' notes in $store/, committed with the code:
   - write the note to $store/<name>.md with the same frontmatter
-  - add its line to $store/$index
+  - run exuno sync, which lists it in $store/$index
 Personal notes (types other than: $types) can stay in Claude Code's memory.
 EOF
                 exit 2
