@@ -1,6 +1,6 @@
 ---
 name: brand-positioning
-description: "Positioning ratified 2026-12-25: \"Your agent setup, versioned with your code\"; the approved lines, what to stop saying, and the evidence"
+description: "Positioning ratified 2026-12-25: 'Your agent setup, versioned with your code'; the approved lines, what to stop saying, and the evidence"
 metadata:
   node_type: memory
   type: project
