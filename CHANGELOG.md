@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`exuno --help`** opens with a new description: `Keep your AI agent setup in your repo and write it out for every coding tool.`
+
+### Fixed
+
+- **The `exuno generate` prompt** names Kiro and MiniMax Code, which it left out of its list of tools.
+
 ## 0.59.2
 
 ### Fixed
