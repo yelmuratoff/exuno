@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
 <title>Exuno: your agent setup, versioned with your code</title>
 <rect width="1280" height="640" fill="#0D1117"/>
-<svg x="80" y="72" width="307" height="64" viewBox="0 0 1248 260" fill="none">
+<svg x="72" y="56" width="307" height="64" viewBox="0 0 1248 260" fill="none">
 <g stroke="#2F81F7" stroke-width="18" stroke-linecap="round">
 <path d="M45 130C81 130 111 42 205 42"/>
 <path d="M45 130H205"/>
@@ -28,28 +28,48 @@
 </g>
 <circle cx="1156" cy="130" r="63" stroke="#2F81F7" stroke-width="42"/>
 </svg>
-<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="700" font-size="76" letter-spacing="-1" fill="#F9FAFE">
-<text x="80" y="318">Your agent setup,</text>
-<text x="80" y="406">versioned with</text>
-<text x="80" y="494">your code</text>
+<g font-family="Avenir Next, Helvetica Neue, Arial, sans-serif" font-weight="700" font-size="62" letter-spacing="-1" fill="#F9FAFE">
+<text x="72" y="286">Your agent setup,</text>
+<text x="72" y="362">versioned with</text>
+<text x="72" y="438">your code</text>
 </g>
-<text x="80" y="566" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="28" fill="#9198A1">Rules, skills, MCP servers and agent memory as plain files in your repo</text>
-<g fill="none" stroke="#2F81F7" stroke-width="18" stroke-linecap="round">
-<path d="M816 380C852 380 882 292 976 292"/>
-<path d="M816 380H976"/>
-<path d="M816 380C852 380 882 468 976 468"/>
+<g font-family="Avenir Next, Helvetica Neue, Arial, sans-serif" font-weight="500" font-size="24" fill="#9198A1">
+<text x="72" y="510">One commit carries the change and</text>
+<text x="72" y="544">the rules, skills and notes your agents need.</text>
 </g>
-<g fill="#2F81F7">
-<circle cx="816" cy="380" r="38"/>
-<circle cx="976" cy="292" r="32"/>
-<circle cx="976" cy="380" r="32"/>
-<circle cx="976" cy="468" r="32"/>
+<rect x="664.5" y="118.5" width="543" height="446" rx="12" fill="#161B22" stroke="#30363D"/>
+<circle cx="700" cy="158" r="9" fill="#2F81F7"/>
+<text x="722" y="166" font-family="Avenir Next, Helvetica Neue, Arial, sans-serif" font-weight="600" font-size="24" fill="#F9FAFE">Add the refund flow</text>
+<text x="1180" y="165" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="18" fill="#9198A1">3f9c2ab</text>
+<path d="M665 198H1207" stroke="#30363D"/>
+<rect x="665" y="299" width="542" height="150" fill="#2F81F7" fill-opacity="0.12"/>
+<rect x="665" y="299" width="4" height="150" fill="#2F81F7"/>
+<g font-family="Menlo, Consolas, monospace" font-size="18">
+<g fill="#9198A1">
+<text x="692" y="230">M</text>
+<text x="724" y="230">src/payments/refund.rs</text>
+<text x="692" y="280">M</text>
+<text x="724" y="280">tests/refund.rs</text>
+<text x="692" y="330">M</text>
 </g>
-<text x="816" y="476" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="26" fill="#F9FAFE">.ai/src/</text>
-<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="500" font-size="28" fill="#F9FAFE">
-<text x="1028" y="302">Claude Code</text>
-<text x="1028" y="390">Codex</text>
-<text x="1028" y="478">Cursor</text>
+<g fill="#3FB950">
+<text x="692" y="380">A</text>
+<text x="692" y="430">A</text>
 </g>
-<text x="1028" y="522" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="24" fill="#9198A1">and 12 more</text>
+<g fill="#F9FAFE">
+<text x="724" y="330">.ai/src/rules/payments.md</text>
+<text x="724" y="380">.ai/src/skills/refunds/SKILL.md</text>
+<text x="724" y="430">.ai/memory/refund-retries.md</text>
+</g>
+<g text-anchor="end">
+<text x="1180" y="230"><tspan fill="#3FB950">+84</tspan><tspan dx="10" fill="#F85149">−12</tspan></text>
+<text x="1180" y="280" fill="#3FB950">+40</text>
+<text x="1180" y="330"><tspan fill="#3FB950">+6</tspan><tspan dx="10" fill="#F85149">−1</tspan></text>
+<text x="1180" y="380" fill="#3FB950">+32</text>
+<text x="1180" y="430" fill="#3FB950">+9</text>
+</g>
+</g>
+<path d="M665 472H1207" stroke="#30363D"/>
+<text x="692" y="508" font-family="Menlo, Consolas, monospace" font-size="18" fill="#2F81F7">exuno sync</text>
+<text x="692" y="540" font-family="Avenir Next, Helvetica Neue, Arial, sans-serif" font-weight="500" font-size="20" fill="#9198A1">→ Claude Code, Codex, Cursor and 12 more tools</text>
 </svg>
