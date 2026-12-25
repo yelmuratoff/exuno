@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Built-in `exuno` skill:** the eval guide no longer prices a cache read at "roughly a tenth" of base input. It now says 0.1× or less, down to 0.025× on some Claude models, so a raw token count overstates the saving on a cached prefix ten to forty times.
+
 ## 0.59.2
 
 ### Fixed
