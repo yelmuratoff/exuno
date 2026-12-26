@@ -1,14 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-<title>Exuno</title>
-<g stroke="#2F81F7" stroke-width="18" stroke-linecap="round">
-<path d="M51 128C87 128 117 40 211 40"/>
-<path d="M51 128H211"/>
-<path d="M51 128C87 128 117 216 211 216"/>
-</g>
-<g fill="#2F81F7">
-<circle cx="51" cy="128" r="38"/>
-<circle cx="211" cy="40" r="32"/>
-<circle cx="211" cy="128" r="32"/>
-<circle cx="211" cy="216" r="32"/>
-</g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 256 256"><title>Exuno</title><g stroke="#2F81F7" stroke-linecap="round" stroke-width="18"><path d="M51 128C87 128 117 40 211 40"/><path d="M51 128H211"/><path d="M51 128C87 128 117 216 211 216"/></g><g fill="#2F81F7"><circle cx="51" cy="128" r="38"/><circle cx="211" cy="40" r="32"/><circle cx="211" cy="128" r="32"/><circle cx="211" cy="216" r="32"/></g></svg>
