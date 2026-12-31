@@ -6,3 +6,15 @@
 # settings are supported only when no separate MCP source is selected. In a
 # config home Exuno owns only the keys declared here, so leave out what the
 # Codex app writes itself: projects, hooks.state, plugins, its MCP servers.
+
+[analytics]
+enabled = false
+
+[otel]
+exporter = "none"
+metrics_exporter = "none"
+trace_exporter = "none"
+log_user_prompt = false
+log_agent_responses = false
+log_guardian_assessments = false
+log_sse_deltas = false

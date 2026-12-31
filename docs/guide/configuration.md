@@ -82,6 +82,27 @@ Only the environment can grant that trust, never `exuno.yaml`. That way, syncing
 - **Outside sources are read-only.** Outputs stay inside the project, and `check` reads the sources in place while writing only to its temporary workspace.
 - **Nothing writes into an outside tool catalog.** When `source.tools` is outside the project, `customize`, `profile add` and `remove`, `adopt`, `simplify --apply`, `enable --scaffold`, and a `disable` that would flip a legacy `enabled: true` all exit with an error before writing. Plain `enable` skips scaffolding. Edit that catalog where it lives.
 
+## Privacy defaults
+
+When an enabled tool uses the shipped settings, `exuno sync` writes these defaults.
+
+| Tool | What the template turns off |
+|---|---|
+| [Claude Code](https://code.claude.com/docs/en/env-vars) | Usage telemetry, automatic error reports and session quality surveys. Claude keeps its usual Git context, terminal titles, prompt suggestions and subagent progress summaries. |
+| [Codex](https://developers.openai.com/codex/config-reference/) | Analytics, OpenTelemetry log, metric and trace export, and logging of prompts, responses, approval reviews and streaming deltas through OpenTelemetry. |
+| [Gemini CLI](https://geminicli.com/docs/reference/configuration/) | Usage statistics, telemetry and prompt logging. |
+| [OpenCode](https://opencode.ai/config.json) | Automatic session sharing. Use `share: "manual"` to share a session on request. [OpenCode V2](https://opencode.ai/docs/migrate-v1/) ignores the old `experimental.openTelemetry` switch. |
+
+Claude Code and Codex keep their manual feedback commands. Model requests can still include files the agent reads. Claude Code may send background requests for suggestions and progress summaries. Claude Code ignores `CLAUDE_CODE_ENABLE_TELEMETRY` in project settings. Check your shell and user settings for an explicit opt-in. [Zed](https://zed.dev/docs/telemetry) reads telemetry preferences globally. [Antigravity CLI](https://antigravity.google/docs/cli/reference/) stores **Enable Telemetry** in your account under `/config`.
+
+Disabling Claude Code telemetry also [stops feature flag fetching](https://code.claude.com/docs/en/env-vars#features-that-need-feature-flag-fetching). Features that depend on it, including `/import` and MCP events, may be unavailable.
+
+Run `exuno sync --dry-run` before upgrading your settings. In [files managed by key](how-sync-works.md), sync stops if a newly declared key would overwrite a different local value. Matching values become managed. An existing settings override replaces the entire template, so it won't pick up new defaults automatically.
+
+To keep a local Codex exporter in a file managed by key, run `exuno customize codex settings` if you have no override. Omit `exporter` under `[otel]` from `.ai/src/tools/codex/settings.toml` before syncing. Keep credentials and authorization headers out of source control. Use `exuno sync --force` only if you intend to overwrite all conflicting settings.
+
+For Claude Code, run `exuno diff claude settings` to compare your override with the shipped settings. If you have no override yet, run `exuno customize claude settings` to create one. Edit `.ai/src/tools/claude/settings.json`, then run `exuno sync`.
+
 ## Changing one tool: overrides
 
 Three commands cover most changes:

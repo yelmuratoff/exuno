@@ -348,8 +348,64 @@ fn sync_opencode_converts_portable_subagents_safely() {
 }
 
 #[test]
+fn sync_claude_opts_out_of_reporting_without_overriding_interactive_features() {
+    let settings = json(&synced_project(), ".claude/settings.json");
+    let env = &settings["env"];
+    for key in [
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+        "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+    ] {
+        assert_eq!(env[key], "1", "{key}");
+    }
+    assert_eq!(env["CLAUDE_CODE_ENABLE_TELEMETRY"], "0");
+    for key in [
+        "DISABLE_FEEDBACK_COMMAND",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
+        "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+        "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+        "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES",
+    ] {
+        assert!(env.get(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn sync_codex_opts_out_of_analytics_and_exporters_without_overriding_feedback() {
+    let config: toml_edit::DocumentMut =
+        synced_project().read(".codex/config.toml").parse().unwrap();
+    assert_eq!(config["analytics"]["enabled"].as_bool(), Some(false));
+    assert!(config.get("feedback").is_none());
+    for key in ["exporter", "metrics_exporter", "trace_exporter"] {
+        assert_eq!(config["otel"][key].as_str(), Some("none"));
+    }
+    for key in [
+        "log_user_prompt",
+        "log_agent_responses",
+        "log_guardian_assessments",
+        "log_sse_deltas",
+    ] {
+        assert_eq!(config["otel"][key].as_bool(), Some(false));
+    }
+}
+
+#[test]
+fn sync_keeps_explicit_privacy_choices_in_a_settings_override() {
+    let project = synced_project();
+    project.write(
+        ".ai/src/tools/opencode/settings.json",
+        r#"{"share":"disabled"}"#,
+    );
+    project.exuno().arg("sync").assert().success();
+    assert_eq!(json(&project, "opencode.json")["share"], "disabled");
+    project.exuno().arg("check").assert().success();
+}
+
+#[test]
 fn sync_opencode_emits_project_settings() {
     let project = synced_project();
+    assert_eq!(json(&project, "opencode.json")["share"], "manual");
     assert!(project.exists("opencode.json"));
     assert!(contains(
         &project.join("opencode.json"),
@@ -770,8 +826,11 @@ fn sync_a_folded_command_description_reads_whole_in_the_index_and_the_generated_
 }
 
 #[test]
-fn sync_gemini_settings_json_exists() {
-    assert!(synced_project().exists(".gemini/settings.json"));
+fn sync_gemini_opts_out_of_usage_statistics_and_prompt_logging() {
+    let settings = json(&synced_project(), ".gemini/settings.json");
+    assert_eq!(settings["privacy"]["usageStatisticsEnabled"], false);
+    assert_eq!(settings["telemetry"]["enabled"], false);
+    assert_eq!(settings["telemetry"]["logPrompts"], false);
 }
 
 #[test]

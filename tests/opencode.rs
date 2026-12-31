@@ -110,7 +110,7 @@ fn opencode_remote_mcp_preserves_supported_options() {
 
     assert_eq!(
         project.read("opencode.json"),
-        "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": {\n    \"docs\": {\"type\": \"remote\", \"url\": \"https://example.test/mcp\", \"headers\": {\"Authorization\":\"Bearer {env:TOKEN}\"}, \"oauth\": false, \"enabled\": false, \"timeout\": 9000}\n  }\n}\n"
+        "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"share\": \"manual\",\n  \"mcp\": {\n    \"docs\": {\"type\": \"remote\", \"url\": \"https://example.test/mcp\", \"headers\": {\"Authorization\":\"Bearer {env:TOKEN}\"}, \"oauth\": false, \"enabled\": false, \"timeout\": 9000}\n  }\n}\n"
     );
 }
 

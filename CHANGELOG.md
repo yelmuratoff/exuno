@@ -4,9 +4,12 @@
 
 ### Changed
 
+- **Privacy defaults.** The shipped settings opt Claude Code, Codex and Gemini CLI out of optional reporting. OpenCode shares sessions only on request. Existing settings overrides still replace the [shipped defaults](docs/guide/configuration.md#privacy-defaults).
 - **`exuno --help`** opens with a new description: `Keep your AI agent setup in your repo and write it out for every coding tool.`
 
 ### Fixed
+
+- **Settings managed by key.** Sync now stops when a new JSON or TOML key would overwrite a local value, even after earlier syncs. Run `exuno sync --dry-run` to see which keys conflict.
 
 - **The `exuno generate` prompt** names Kiro and MiniMax Code, which it left out of its list of tools.
 
