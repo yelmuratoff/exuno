@@ -10,16 +10,9 @@ use crate::engine::keyed::{self, KeyPath, Merged, Owned, UNIT_ROOTS};
 pub fn merge(live: &str, desired: &str, previous: Option<&Owned>) -> Result<Merged, String> {
     let declared = declared(desired)?;
     let mut doc = parse(live, LIVE)?;
-    let drifted = match previous {
-        Some(previous) => previous.changed(&owned_now(&doc, previous.keys())),
-        None => declared
-            .iter()
-            .filter(|(path, item)| {
-                lookup(doc.as_table(), path).is_some_and(|live| canonical(live) != canonical(item))
-            })
-            .map(|(path, _)| path.clone())
-            .collect(),
-    };
+    let mut drifted = previous
+        .map(|owned| owned.changed(&owned_now(&doc, owned.keys())))
+        .unwrap_or_default();
     let mut changed = false;
     for path in previous.into_iter().flat_map(Owned::keys) {
         if !declared
@@ -34,6 +27,11 @@ pub fn merge(live: &str, desired: &str, previous: Option<&Owned>) -> Result<Merg
         let current = lookup(doc.as_table(), path);
         if current.is_some_and(|live| canonical(live) == canonical(item)) {
             continue;
+        }
+        if let Some(key) = keyed::unowned_replacement(path, previous, |prefix| {
+            lookup(doc.as_table(), prefix).map(Item::is_table_like)
+        }) {
+            drifted.push(key);
         }
         set(doc.as_table_mut(), path, item.clone());
         changed = true;

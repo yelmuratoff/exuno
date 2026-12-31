@@ -1136,8 +1136,13 @@ fn merge_keyed(s: &mut Session, dest: &str, desired: &str, what: &str) -> Step {
             .err("  • Fix that file or its source, then re-run sync".into());
         Stop(1)
     })?;
-    if previous.is_none() && !merged.drifted.is_empty() && !s.force {
-        let count = merged.drifted.len();
+    let conflicts: Vec<_> = merged
+        .drifted
+        .iter()
+        .filter(|key| !previous.as_ref().is_some_and(|owned| owned.contains(key)))
+        .collect();
+    if !conflicts.is_empty() && !s.force {
+        let count = conflicts.len();
         let noun = if count == 1 { "key" } else { "keys" };
         let headline =
             format!("{shown} differs from .ai/src in {count} {noun} sync has not owned before:");
@@ -1147,13 +1152,12 @@ fn merge_keyed(s: &mut Session, dest: &str, desired: &str, what: &str) -> Step {
         } else {
             s.log.error(&headline);
         }
-        for key in &merged.drifted {
+        for key in conflicts {
             s.log.err(format!("      {}", keyed::display(key)));
         }
         let force = s.log.command("exuno sync --force");
-        let adopt = s.log.command("exuno adopt <file>");
         s.log.err(format!(
-            "  • Copy the live values into the source, or run {force} to apply .ai/src; {adopt} works once a sync has recorded the owned keys"
+            "  • Omit these keys from your source to keep them local, or run {force} to overwrite them from .ai/src"
         ));
         if !s.dry_run {
             return Err(Stop(1));

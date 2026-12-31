@@ -10,14 +10,9 @@ pub fn merge(live: &str, desired: &str, previous: Option<&Owned>) -> Result<Merg
     let declared = declared(desired)?;
     let mut doc = parse(live, LIVE)?;
     let same = |live: &Value, value: &Value| canonical(live) == canonical(value);
-    let drifted = match previous {
-        Some(previous) => previous.changed(&owned_now(&doc, previous.keys())),
-        None => declared
-            .iter()
-            .filter(|(path, value)| lookup(&doc, path).is_some_and(|live| !same(live, value)))
-            .map(|(path, _)| path.clone())
-            .collect(),
-    };
+    let mut drifted = previous
+        .map(|owned| owned.changed(&owned_now(&doc, owned.keys())))
+        .unwrap_or_default();
     let mut changed = false;
     for path in previous.into_iter().flat_map(Owned::keys) {
         if !declared
@@ -31,6 +26,11 @@ pub fn merge(live: &str, desired: &str, previous: Option<&Owned>) -> Result<Merg
     for (path, value) in &declared {
         if lookup(&doc, path).is_some_and(|live| same(live, value)) {
             continue;
+        }
+        if let Some(key) = keyed::unowned_replacement(path, previous, |prefix| {
+            lookup(&doc, prefix).map(Value::is_object)
+        }) {
+            drifted.push(key);
         }
         set(&mut doc, path, value.clone());
         changed = true;

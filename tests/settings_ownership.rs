@@ -122,6 +122,40 @@ fn a_first_keyed_sync_stops_on_a_value_it_never_owned() {
 }
 
 #[test]
+fn a_new_setting_cannot_replace_a_local_exporter_without_force() {
+    let project = codex_project(Some("keys"));
+    sync(&project).success();
+    project.append(
+        CONFIG,
+        "\n[otel.exporter.otlp-http]\nendpoint = \"https://example.invalid\"\n",
+    );
+    let live = project.read(CONFIG);
+    let manifest = project.read(".ai/.sync-manifest");
+    project.append(SETTINGS, "\n[otel]\nexporter = \"none\"\n");
+
+    project
+        .exuno()
+        .args(["sync", "--only", "codex", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("A real sync would stop"));
+    sync(&project)
+        .failure()
+        .stderr(predicate::str::contains("      otel.exporter\n"))
+        .stderr(predicate::str::contains("example.invalid").not());
+    assert_eq!(project.read(CONFIG), live);
+    assert_eq!(project.read(".ai/.sync-manifest"), manifest);
+
+    project
+        .exuno()
+        .args(["sync", "--only", "codex", "--force"])
+        .assert()
+        .success();
+    assert!(project.read(CONFIG).contains("exporter = \"none\""));
+    sync(&project).success();
+}
+
+#[test]
 fn switching_to_keys_keeps_what_the_app_wrote_after_a_whole_file_sync() {
     let project = codex_project(None);
     sync(&project).success();
@@ -289,6 +323,28 @@ impl Home {
 }
 
 const CLAUDE_SETTINGS: &str = ".claude/settings.json";
+
+#[test]
+fn new_json_keys_require_matching_local_values_before_sync_takes_ownership() {
+    let home = Home::new(&["claude"]);
+    let source = ".ai/src/tools/claude/settings.json";
+    home.0.write(source, r#"{"theme":"dark"}"#);
+    home.run(&["sync", "--only", "claude"]).success();
+    let live = r#"{"theme":"dark","env":{"DISABLE_TELEMETRY":"0"}}"#;
+    home.0.write(CLAUDE_SETTINGS, live);
+    home.0.write(
+        source,
+        r#"{"theme":"light","env":{"DISABLE_TELEMETRY":"1"}}"#,
+    );
+    home.run(&["sync", "--only", "claude"])
+        .failure()
+        .stderr(predicate::str::contains("env.DISABLE_TELEMETRY"));
+    assert_eq!(home.0.read(CLAUDE_SETTINGS), live);
+    home.0
+        .write(CLAUDE_SETTINGS, &live.replace("\"0\"", "\"1\""));
+    home.run(&["sync", "--only", "claude"]).success();
+    assert!(home.0.read(CLAUDE_SETTINGS).contains("light"));
+}
 
 #[test]
 fn claude_settings_in_a_home_keep_what_claude_code_writes() {

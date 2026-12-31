@@ -48,6 +48,10 @@ impl Owned {
         self.0.keys()
     }
 
+    pub fn contains(&self, path: &[String]) -> bool {
+        self.0.contains_key(path)
+    }
+
     /// The manifest column: a JSON array of `[path, hash]` pairs.
     pub fn encode(&self) -> String {
         let pairs: Vec<(&KeyPath, &String)> = self.0.iter().collect();
@@ -87,9 +91,23 @@ impl Owned {
 pub struct Merged {
     pub text: String,
     pub owned: Owned,
-    /// Owned keys another program changed since `previous` was recorded, or,
-    /// without a record, declared keys whose live value differs.
+    /// Changed owned keys and local keys a new declaration would overwrite.
     pub drifted: Vec<KeyPath>,
+}
+
+pub(crate) fn unowned_replacement(
+    path: &KeyPath,
+    previous: Option<&Owned>,
+    is_container: impl Fn(&[String]) -> Option<bool>,
+) -> Option<KeyPath> {
+    for depth in 1..=path.len() {
+        let prefix = &path[..depth];
+        if !is_container(prefix)? || depth == path.len() {
+            return (!previous.is_some_and(|owned| owned.contains(prefix)))
+                .then(|| prefix.to_vec());
+        }
+    }
+    None
 }
 
 /// `desired` merged over `live`. Keys `previous` owned and `desired` no longer
@@ -157,6 +175,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_nested_setting_cannot_silently_replace_a_local_scalar() {
+        for (format, live, desired) in [
+            (Format::Toml, "otel = false", "[otel]\nexporter = \"none\""),
+            (
+                Format::Json,
+                r#"{"otel":false}"#,
+                r#"{"otel":{"enabled":false}}"#,
+            ),
+        ] {
+            let merged = merge(format, live, desired, Some(&Owned::default())).unwrap();
+            assert_eq!(merged.drifted, [vec!["otel".to_string()]]);
+        }
+    }
 
     #[test]
     fn the_format_follows_the_extension() {
